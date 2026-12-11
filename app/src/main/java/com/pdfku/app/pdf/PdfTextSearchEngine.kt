@@ -158,9 +158,10 @@ object PdfTextSearchEngine {
                     var searchFrom = 0
                     while (searchFrom < lowerText.length) {
                         val hitIndex = lowerText.indexOf(needle, searchFrom)
-                        if (hitIndex < 0) break
+                        if (hitIndex < 0 || hitIndex >= chars.size) break
 
                         val endIndex = (hitIndex + needle.length).coerceAtMost(chars.size)
+                        if (hitIndex >= endIndex) break
                         val matchRects = mergeLineRects(chars.subList(hitIndex, endIndex).map { it.rect })
                         val snippetStart = (hitIndex - 18).coerceAtLeast(0)
                         val snippetEnd = (endIndex + 22).coerceAtMost(pageText.length)
@@ -247,3 +248,4 @@ object PdfTextSearchEngine {
         }
     }
 }
+

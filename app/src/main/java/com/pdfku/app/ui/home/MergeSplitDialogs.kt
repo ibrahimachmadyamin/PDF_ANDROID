@@ -29,7 +29,6 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -41,13 +40,15 @@ import androidx.compose.ui.unit.dp
 
 @Composable
 fun MergePdfDialog(
-    initialUris: List<Uri>,
+    uris: List<Uri>,
     onPickMore: () -> Unit,
+    onMoveUp: (Int) -> Unit,
+    onMoveDown: (Int) -> Unit,
+    onRemove: (Int) -> Unit,
     onDismiss: () -> Unit,
-    onConfirmMerge: (List<Uri>) -> Unit
+    onConfirmMerge: () -> Unit
 ) {
     val context = LocalContext.current
-    val items = remember(initialUris) { mutableStateListOf<Uri>().apply { addAll(initialUris) } }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -62,7 +63,7 @@ fun MergePdfDialog(
                     Text(" Pilih File PDF")
                 }
                 Spacer(modifier = Modifier.height(8.dp))
-                if (items.isEmpty()) {
+                if (uris.isEmpty()) {
                     Text(
                         text = "Pilih minimal 2 file PDF untuk digabungkan.",
                         style = MaterialTheme.typography.bodySmall,
@@ -75,7 +76,7 @@ fun MergePdfDialog(
                             .heightIn(max = 260.dp),
                         verticalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
-                        itemsIndexed(items) { index, uri ->
+                        itemsIndexed(uris) { index, uri ->
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -91,23 +92,17 @@ fun MergePdfDialog(
                                 )
                                 IconButton(
                                     enabled = index > 0,
-                                    onClick = {
-                                        val item = items.removeAt(index)
-                                        items.add(index - 1, item)
-                                    }
+                                    onClick = { onMoveUp(index) }
                                 ) {
                                     Icon(Icons.Default.ArrowUpward, contentDescription = "Naik")
                                 }
                                 IconButton(
-                                    enabled = index < items.lastIndex,
-                                    onClick = {
-                                        val item = items.removeAt(index)
-                                        items.add(index + 1, item)
-                                    }
+                                    enabled = index < uris.lastIndex,
+                                    onClick = { onMoveDown(index) }
                                 ) {
                                     Icon(Icons.Default.ArrowDownward, contentDescription = "Turun")
                                 }
-                                IconButton(onClick = { items.removeAt(index) }) {
+                                IconButton(onClick = { onRemove(index) }) {
                                     Icon(Icons.Default.Close, contentDescription = "Hapus")
                                 }
                             }
@@ -118,8 +113,8 @@ fun MergePdfDialog(
         },
         confirmButton = {
             Button(
-                enabled = items.size >= 2,
-                onClick = { onConfirmMerge(items.toList()) }
+                enabled = uris.size >= 2,
+                onClick = onConfirmMerge
             ) {
                 Text("Gabung & Simpan")
             }
@@ -201,3 +196,4 @@ private fun resolveFileName(context: Context, uri: Uri): String {
     }
     return uri.lastPathSegment?.substringAfterLast('/') ?: "File.pdf"
 }
+

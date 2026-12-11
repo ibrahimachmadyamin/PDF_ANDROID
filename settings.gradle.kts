@@ -21,3 +21,4 @@ dependencyResolutionManagement {
 
 rootProject.name = "PDFKu"
 include(":app")
+

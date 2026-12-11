@@ -69,6 +69,7 @@ private data class ManagedPageItem(
 @Composable
 fun PageManagerScreen(
     pageCount: Int,
+    docVersion: Long,
     renderThumbnail: suspend (Int) -> Bitmap?,
     onBack: () -> Unit,
     onExtractSelected: (List<Int>) -> Unit,
@@ -145,8 +146,8 @@ fun PageManagerScreen(
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             itemsIndexed(pages, key = { _, item -> item.uid }) { index, item ->
-                var thumb by remember(item.originalIndex) { mutableStateOf<Bitmap?>(null) }
-                LaunchedEffect(item.originalIndex) {
+                var thumb by remember(item.originalIndex, docVersion) { mutableStateOf<Bitmap?>(null) }
+                LaunchedEffect(item.originalIndex, docVersion) {
                     thumb = renderThumbnail(item.originalIndex)
                 }
                 val isSelected = item.uid in selectedUids
@@ -266,3 +267,4 @@ fun PageManagerScreen(
         )
     }
 }
+

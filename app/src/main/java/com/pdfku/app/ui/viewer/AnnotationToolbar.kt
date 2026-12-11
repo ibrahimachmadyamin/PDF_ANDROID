@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -81,64 +82,76 @@ fun AnnotationToolbar(
         shadowElevation = 8.dp,
         modifier = Modifier.fillMaxWidth()
     ) {
-        Column(modifier = Modifier.fillMaxWidth()) {
-            // Color & Thickness row
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+        ) {
+            // Color & Thickness row + fixed Undo/Redo/Save actions
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState())
                     .padding(horizontal = 12.dp, vertical = 6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                PaletteColors.forEach { argb ->
-                    val selected = argb == selectedColorArgb
-                    Box(
-                        modifier = Modifier
-                            .size(if (selected) 26.dp else 22.dp)
-                            .clip(CircleShape)
-                            .background(Color(argb))
-                            .border(
-                                width = if (selected) 2.5.dp else 1.dp,
-                                color = if (selected) MaterialTheme.colorScheme.primary else Color.Gray,
-                                shape = CircleShape
-                            )
-                            .clickable { onSelectColor(argb) }
-                    )
-                }
+                Row(
+                    modifier = Modifier
+                        .weight(1f)
+                        .horizontalScroll(rememberScrollState()),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    PaletteColors.forEach { argb ->
+                        val selected = argb == selectedColorArgb
+                        Box(
+                            modifier = Modifier
+                                .size(if (selected) 26.dp else 22.dp)
+                                .clip(CircleShape)
+                                .background(Color(argb))
+                                .border(
+                                    width = if (selected) 2.5.dp else 1.dp,
+                                    color = if (selected) MaterialTheme.colorScheme.primary else Color.Gray,
+                                    shape = CircleShape
+                                )
+                                .clickable { onSelectColor(argb) }
+                        )
+                    }
 
-                if (activeTool == EditTool.PEN) {
-                    Spacer(modifier = Modifier.width(8.dp))
-                    StrokeThicknesses.forEach { (width, label) ->
-                        val selected = kotlin.math.abs(width - strokeWidthNorm) < 0.001f
-                        Surface(
-                            shape = RoundedCornerShape(12.dp),
-                            color = if (selected) MaterialTheme.colorScheme.primaryContainer
-                            else MaterialTheme.colorScheme.surfaceVariant,
-                            modifier = Modifier.clickable { onSelectStrokeWidth(width) }
-                        ) {
-                            Text(
-                                text = label,
-                                style = MaterialTheme.typography.labelSmall,
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
-                            )
+                    if (activeTool == EditTool.PEN) {
+                        Spacer(modifier = Modifier.width(8.dp))
+                        StrokeThicknesses.forEach { (width, label) ->
+                            val selected = kotlin.math.abs(width - strokeWidthNorm) < 0.001f
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = if (selected) MaterialTheme.colorScheme.primaryContainer
+                                else MaterialTheme.colorScheme.surfaceVariant,
+                                modifier = Modifier.clickable { onSelectStrokeWidth(width) }
+                            ) {
+                                Text(
+                                    text = label,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                                )
+                            }
                         }
                     }
                 }
 
-                Spacer(modifier = Modifier.weight(1f))
+                Spacer(modifier = Modifier.width(6.dp))
 
-                IconButton(enabled = canUndo, onClick = onUndo) {
-                    Icon(Icons.AutoMirrored.Filled.Undo, contentDescription = "Undo")
-                }
-                IconButton(enabled = canRedo, onClick = onRedo) {
-                    Icon(Icons.AutoMirrored.Filled.Redo, contentDescription = "Redo")
-                }
-                FilledTonalIconButton(
-                    enabled = hasUnsavedChanges,
-                    onClick = onSaveClick
-                ) {
-                    Icon(Icons.Default.Save, contentDescription = "Simpan PDF")
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    IconButton(enabled = canUndo, onClick = onUndo) {
+                        Icon(Icons.AutoMirrored.Filled.Undo, contentDescription = "Undo")
+                    }
+                    IconButton(enabled = canRedo, onClick = onRedo) {
+                        Icon(Icons.AutoMirrored.Filled.Redo, contentDescription = "Redo")
+                    }
+                    FilledTonalIconButton(
+                        enabled = hasUnsavedChanges,
+                        onClick = onSaveClick
+                    ) {
+                        Icon(Icons.Default.Save, contentDescription = "Simpan PDF")
+                    }
                 }
             }
 
@@ -245,3 +258,4 @@ private fun ToolButton(
         )
     }
 }
+

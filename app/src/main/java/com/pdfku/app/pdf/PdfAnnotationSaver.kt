@@ -104,9 +104,10 @@ object PdfAnnotationSaver {
             }
 
             MarkupType.UNDERLINE -> {
+                val visualHeight = if (rotation == 90 || rotation == 270) cropBox.width else cropBox.height
                 cs.saveGraphicsState()
                 cs.setStrokingColor(r, g, b)
-                cs.setLineWidth(maxOf(1.5f, cropBox.height * 0.0025f))
+                cs.setLineWidth(maxOf(1.5f, visualHeight * 0.0025f))
                 for (rect in ann.rects) {
                     val nr = rect.normalized()
                     val y = (nr.bottom - nr.height * 0.08f).coerceIn(0f, 1f)
@@ -120,9 +121,10 @@ object PdfAnnotationSaver {
             }
 
             MarkupType.STRIKETHROUGH -> {
+                val visualHeight = if (rotation == 90 || rotation == 270) cropBox.width else cropBox.height
                 cs.saveGraphicsState()
                 cs.setStrokingColor(r, g, b)
-                cs.setLineWidth(maxOf(1.5f, cropBox.height * 0.0025f))
+                cs.setLineWidth(maxOf(1.5f, visualHeight * 0.0025f))
                 for (rect in ann.rects) {
                     val nr = rect.normalized()
                     val y = (nr.top + nr.bottom) / 2f
@@ -272,3 +274,4 @@ object PdfAnnotationSaver {
         return sb.toString()
     }
 }
+

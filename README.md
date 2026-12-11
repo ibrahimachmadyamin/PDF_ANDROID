@@ -39,3 +39,4 @@ Unduh APK terbaru langsung dari halaman GitHub Releases:
 
 ## Build Otomatis
 Setiap push ke branch `main` secara otomatis memicu GitHub Actions (`.github/workflows/build-apk.yml`) untuk membuild APK release dan mempublikasikannya ke GitHub Releases.
+

@@ -157,6 +157,13 @@ fun PdfViewerScreen(
             onPageChanged(visiblePage)
         }
 
+        LaunchedEffect(viewerState.searchMatches) {
+            val firstMatch = viewerState.searchMatches.firstOrNull()
+            if (firstMatch != null) {
+                listState.animateScrollToItem(firstMatch.pageIndex)
+            }
+        }
+
         // Pinch-to-zoom & pan state
         var zoomScale by remember { mutableFloatStateOf(1f) }
         var panX by remember { mutableFloatStateOf(0f) }
@@ -318,6 +325,13 @@ fun PdfViewerScreen(
                                     }) {
                                         Icon(Icons.Default.KeyboardArrowDown, contentDescription = "Berikutnya")
                                     }
+                                } else if (viewerState.hasSearched && !viewerState.isSearching) {
+                                    Text(
+                                        text = "0 hasil",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.padding(horizontal = 6.dp)
+                                    )
                                 }
                                 IconButton(onClick = onToggleSearch) {
                                     Icon(Icons.Default.Close, contentDescription = "Tutup pencarian")
@@ -408,7 +422,7 @@ fun PdfViewerScreen(
                                             panX = (panX + panChange.x).coerceIn(-maxPanX, maxPanX)
                                             panY = (panY + panChange.y).coerceIn(-maxPanY, maxPanY)
                                         }
-                                        if (pointerCount >= 2 || newScale > 1.01f) {
+                                        if (pointerCount >= 2 || (zoomScale > 1.01f && panChange.getDistance() > 2f)) {
                                             event.changes.forEach { it.consume() }
                                         }
                                     }
@@ -464,24 +478,51 @@ fun PdfViewerScreen(
                     }
                 }
 
-                // Floating page indicator pill
+                // Floating page indicator & zoom reset pills
                 if (pageCount > 0) {
-                    Surface(
-                        shape = RoundedCornerShape(20.dp),
-                        color = MaterialTheme.colorScheme.inverseSurface.copy(alpha = 0.85f),
-                        contentColor = MaterialTheme.colorScheme.inverseOnSurface,
+                    Row(
                         modifier = Modifier
                             .align(Alignment.BottomCenter)
-                            .padding(bottom = 14.dp)
-                            .clip(RoundedCornerShape(20.dp))
-                            .clickable { showJumpDialog = true }
+                            .padding(bottom = 14.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text(
-                            text = "Halaman ${viewerState.currentPage + 1} / $pageCount",
-                            style = MaterialTheme.typography.labelLarge,
-                            fontWeight = FontWeight.Medium,
-                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
-                        )
+                        Surface(
+                            shape = RoundedCornerShape(20.dp),
+                            color = MaterialTheme.colorScheme.inverseSurface.copy(alpha = 0.85f),
+                            contentColor = MaterialTheme.colorScheme.inverseOnSurface,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(20.dp))
+                                .clickable { showJumpDialog = true }
+                        ) {
+                            Text(
+                                text = "Halaman ${viewerState.currentPage + 1} / $pageCount",
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.Medium,
+                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
+                            )
+                        }
+                        if (zoomScale > 1.05f) {
+                            Surface(
+                                shape = RoundedCornerShape(20.dp),
+                                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.92f),
+                                contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(20.dp))
+                                    .clickable {
+                                        zoomScale = 1f
+                                        panX = 0f
+                                        panY = 0f
+                                    }
+                            ) {
+                                Text(
+                                    text = "${String.format(java.util.Locale.US, "%.1f", zoomScale)}x • Reset",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.Medium,
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                                )
+                            }
+                        }
                     }
                 }
 
@@ -561,6 +602,7 @@ fun PdfViewerScreen(
             OutlineAndThumbnailsSheet(
                 pageCount = pageCount,
                 currentPage = viewerState.currentPage,
+                docVersion = docVersion,
                 outline = viewerState.outline,
                 renderThumbnail = renderThumbnail,
                 onSelectPage = { target ->
@@ -633,3 +675,4 @@ fun PdfViewerScreen(
         }
     }
 }
+

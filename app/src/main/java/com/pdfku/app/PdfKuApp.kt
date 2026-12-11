@@ -9,3 +9,4 @@ class PdfKuApp : Application() {
         PDFBoxResourceLoader.init(applicationContext)
     }
 }
+

@@ -49,6 +49,7 @@ import com.pdfku.app.model.OutlineEntry
 fun OutlineAndThumbnailsSheet(
     pageCount: Int,
     currentPage: Int,
+    docVersion: Long,
     outline: List<OutlineEntry>,
     renderThumbnail: suspend (Int) -> Bitmap?,
     onSelectPage: (Int) -> Unit,
@@ -141,8 +142,8 @@ fun OutlineAndThumbnailsSheet(
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
                     items(pageCount) { pageIndex ->
-                        var thumb by remember(pageIndex) { mutableStateOf<Bitmap?>(null) }
-                        LaunchedEffect(pageIndex) {
+                        var thumb by remember(pageIndex, docVersion) { mutableStateOf<Bitmap?>(null) }
+                        LaunchedEffect(pageIndex, docVersion) {
                             thumb = renderThumbnail(pageIndex)
                         }
                         val isCurrent = pageIndex == currentPage
@@ -191,3 +192,4 @@ fun OutlineAndThumbnailsSheet(
         }
     }
 }
+

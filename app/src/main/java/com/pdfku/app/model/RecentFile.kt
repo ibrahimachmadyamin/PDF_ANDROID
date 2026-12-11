@@ -19,3 +19,4 @@ enum class ReadingMode {
     DARK_INVERT,
     SEPIA
 }
+

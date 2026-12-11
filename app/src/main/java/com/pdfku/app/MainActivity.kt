@@ -19,16 +19,19 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -58,7 +61,9 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
-        handleIncomingIntent(intent)
+        if (savedInstanceState == null) {
+            handleIncomingIntent(intent)
+        }
 
         setContent {
             val themeMode by viewModel.themeMode.collectAsState()
@@ -68,7 +73,8 @@ class MainActivity : ComponentActivity() {
             val savedSignatures by viewModel.savedSignatures.collectAsState()
             val context = LocalContext.current
 
-            var activeScreen by remember { mutableStateOf(ActiveScreen.HOME) }
+            var activeScreen by rememberSaveable { mutableStateOf(ActiveScreen.HOME) }
+            var showDiscardDialog by remember { mutableStateOf(false) }
             var showMergeDialog by remember { mutableStateOf(false) }
             var mergeSelectedUris by remember { mutableStateOf<List<Uri>>(emptyList()) }
             var showSplitDialog by remember { mutableStateOf(false) }
@@ -171,13 +177,19 @@ class MainActivity : ComponentActivity() {
                 }
             }
 
+            fun attemptCloseViewer() {
+                if (viewerState.hasUnsavedChanges) {
+                    showDiscardDialog = true
+                } else {
+                    viewModel.closeDocument()
+                    activeScreen = ActiveScreen.HOME
+                }
+            }
+
             BackHandler(enabled = activeScreen != ActiveScreen.HOME) {
                 when (activeScreen) {
                     ActiveScreen.PAGE_MANAGER -> activeScreen = ActiveScreen.VIEWER
-                    ActiveScreen.VIEWER -> {
-                        viewModel.closeDocument()
-                        activeScreen = ActiveScreen.HOME
-                    }
+                    ActiveScreen.VIEWER -> attemptCloseViewer()
                     ActiveScreen.HOME -> Unit
                 }
             }
@@ -282,10 +294,7 @@ class MainActivity : ComponentActivity() {
                                     renderPage = { idx, w -> viewModel.renderPage(idx, w) },
                                     renderThumbnail = { idx -> viewModel.renderThumbnail(idx) },
                                     loadWordBoxes = { idx -> viewModel.getPageWordBoxes(idx) },
-                                    onBack = {
-                                        viewModel.closeDocument()
-                                        activeScreen = ActiveScreen.HOME
-                                    },
+                                    onBack = { attemptCloseViewer() },
                                     onPageChanged = { viewModel.onPageChanged(it) },
                                     onToggleSearch = { viewModel.toggleSearch() },
                                     onSearchQueryChange = { viewModel.updateSearchQuery(it) },
@@ -326,6 +335,7 @@ class MainActivity : ComponentActivity() {
                         } else {
                             PageManagerScreen(
                                 pageCount = loaded.pageCount,
+                                docVersion = loaded.docVersion,
                                 renderThumbnail = { idx -> viewModel.renderThumbnail(idx) },
                                 onBack = { activeScreen = ActiveScreen.VIEWER },
                                 onExtractSelected = { indices ->
@@ -347,13 +357,59 @@ class MainActivity : ComponentActivity() {
                     }
                 }
 
+                if (showDiscardDialog) {
+                    AlertDialog(
+                        onDismissRequest = { showDiscardDialog = false },
+                        title = { Text("Anotasi Belum Disimpan") },
+                        text = {
+                            Text("Ada perubahan anotasi yang belum disimpan. Yakin ingin keluar dan membuang perubahan?")
+                        },
+                        confirmButton = {
+                            Button(onClick = {
+                                showDiscardDialog = false
+                                viewModel.closeDocument()
+                                activeScreen = ActiveScreen.HOME
+                            }) {
+                                Text("Keluar")
+                            }
+                        },
+                        dismissButton = {
+                            TextButton(onClick = { showDiscardDialog = false }) {
+                                Text("Batal")
+                            }
+                        }
+                    )
+                }
+
                 if (showMergeDialog) {
                     MergePdfDialog(
-                        initialUris = mergeSelectedUris,
+                        uris = mergeSelectedUris,
                         onPickMore = { mergePickLauncher.launch(arrayOf("application/pdf")) },
+                        onMoveUp = { idx ->
+                            if (idx > 0) {
+                                val mutable = mergeSelectedUris.toMutableList()
+                                val item = mutable.removeAt(idx)
+                                mutable.add(idx - 1, item)
+                                mergeSelectedUris = mutable
+                            }
+                        },
+                        onMoveDown = { idx ->
+                            if (idx < mergeSelectedUris.lastIndex) {
+                                val mutable = mergeSelectedUris.toMutableList()
+                                val item = mutable.removeAt(idx)
+                                mutable.add(idx + 1, item)
+                                mergeSelectedUris = mutable
+                            }
+                        },
+                        onRemove = { idx ->
+                            val mutable = mergeSelectedUris.toMutableList()
+                            if (idx in mutable.indices) {
+                                mutable.removeAt(idx)
+                                mergeSelectedUris = mutable
+                            }
+                        },
                         onDismiss = { showMergeDialog = false },
-                        onConfirmMerge = { orderedUris ->
-                            mergeSelectedUris = orderedUris
+                        onConfirmMerge = {
                             mergeSaveLauncher.launch("PDFKu_Gabungan.pdf")
                         }
                     )
@@ -399,3 +455,4 @@ class MainActivity : ComponentActivity() {
         }
     }
 }
+

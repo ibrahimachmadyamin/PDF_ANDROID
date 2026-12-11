@@ -62,6 +62,7 @@ data class ViewerControlState(
     val isSearchOpen: Boolean = false,
     val searchQuery: String = "",
     val isSearching: Boolean = false,
+    val hasSearched: Boolean = false,
     val searchMatches: List<SearchMatch> = emptyList(),
     val currentMatchIndex: Int = 0,
     val outline: List<OutlineEntry> = emptyList(),
@@ -135,10 +136,17 @@ class PdfViewerViewModel(application: Application) : AndroidViewModel(applicatio
                 try {
                     getApplication<Application>().contentResolver.takePersistableUriPermission(
                         uri,
-                        Intent.FLAG_GRANT_READ_URI_PERMISSION
+                        Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
                     )
                 } catch (_: Exception) {
-                    // Transient content URIs (e.g. Share / Open With) may not support persistable permission
+                    try {
+                        getApplication<Application>().contentResolver.takePersistableUriPermission(
+                            uri,
+                            Intent.FLAG_GRANT_READ_URI_PERMISSION
+                        )
+                    } catch (_: Exception) {
+                        // Transient content URIs (e.g. Share / Open With) may not support persistable permission
+                    }
                 }
 
                 val name = engine.openFromUri(uri, password)
@@ -169,6 +177,7 @@ class PdfViewerViewModel(application: Application) : AndroidViewModel(applicatio
                         currentPage = lastPage,
                         isSearchOpen = false,
                         searchQuery = "",
+                        hasSearched = false,
                         searchMatches = emptyList(),
                         currentMatchIndex = 0,
                         outline = emptyList(),
@@ -251,6 +260,7 @@ class PdfViewerViewModel(application: Application) : AndroidViewModel(applicatio
             it.copy(
                 isSearchOpen = willOpen,
                 searchQuery = if (willOpen) it.searchQuery else "",
+                hasSearched = if (willOpen) it.hasSearched else false,
                 searchMatches = if (willOpen) it.searchMatches else emptyList(),
                 currentMatchIndex = 0
             )
@@ -258,23 +268,24 @@ class PdfViewerViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     fun updateSearchQuery(query: String) {
-        _viewerState.update { it.copy(searchQuery = query) }
+        _viewerState.update { it.copy(searchQuery = query, hasSearched = false) }
     }
 
     fun runSearch() {
         val query = _viewerState.value.searchQuery.trim()
         val file = engine.getWorkingFile() ?: return
         if (query.isEmpty()) {
-            _viewerState.update { it.copy(searchMatches = emptyList(), currentMatchIndex = 0) }
+            _viewerState.update { it.copy(searchMatches = emptyList(), currentMatchIndex = 0, hasSearched = false) }
             return
         }
         searchJob?.cancel()
         searchJob = viewModelScope.launch {
-            _viewerState.update { it.copy(isSearching = true) }
+            _viewerState.update { it.copy(isSearching = true, hasSearched = false) }
             val matches = PdfTextSearchEngine.searchDocument(file, engine.getActivePassword(), query)
             _viewerState.update {
                 it.copy(
                     isSearching = false,
+                    hasSearched = true,
                     searchMatches = matches,
                     currentMatchIndex = 0
                 )
@@ -474,19 +485,25 @@ class PdfViewerViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun saveAnnotationsAsCopy(destUri: Uri) {
         val src = engine.getWorkingFile() ?: return
+        val annotations = _viewerState.value.annotationsByPage
+        val pwd = engine.getActivePassword()
         viewModelScope.launch {
             _viewerState.update { it.copy(isBusySaving = true) }
             runCatching {
-                val tempOut = File(getApplication<Application>().cacheDir, "working_pdf/annotated_copy.pdf")
-                FileOutputStream(tempOut).use { fos ->
-                    PdfAnnotationSaver.saveAnnotatedPdf(
-                        sourceFile = src,
-                        password = engine.getActivePassword(),
-                        annotationsByPage = _viewerState.value.annotationsByPage,
-                        outputStream = fos
-                    )
+                val tempOut = withContext(Dispatchers.IO) {
+                    File(getApplication<Application>().cacheDir, "working_pdf/annotated_copy.pdf").apply {
+                        parentFile?.mkdirs()
+                    }
                 }
                 withContext(Dispatchers.IO) {
+                    FileOutputStream(tempOut).use { fos ->
+                        PdfAnnotationSaver.saveAnnotatedPdf(
+                            sourceFile = src,
+                            password = pwd,
+                            annotationsByPage = annotations,
+                            outputStream = fos
+                        )
+                    }
                     getApplication<Application>().contentResolver.openOutputStream(destUri)?.use { out ->
                         tempOut.inputStream().use { input -> input.copyTo(out) }
                     } ?: throw IllegalStateException("Tidak bisa menulis ke file tujuan")
@@ -516,19 +533,25 @@ class PdfViewerViewModel(application: Application) : AndroidViewModel(applicatio
             _viewerState.update { it.copy(statusMessage = "URI file asli tidak tersedia, gunakan Simpan Salinan") }
             return
         }
+        val annotations = _viewerState.value.annotationsByPage
+        val pwd = engine.getActivePassword()
         viewModelScope.launch {
             _viewerState.update { it.copy(isBusySaving = true) }
             runCatching {
-                val tempOut = File(getApplication<Application>().cacheDir, "working_pdf/overwrite_tmp.pdf")
-                FileOutputStream(tempOut).use { fos ->
-                    PdfAnnotationSaver.saveAnnotatedPdf(
-                        sourceFile = src,
-                        password = engine.getActivePassword(),
-                        annotationsByPage = _viewerState.value.annotationsByPage,
-                        outputStream = fos
-                    )
+                val tempOut = withContext(Dispatchers.IO) {
+                    File(getApplication<Application>().cacheDir, "working_pdf/overwrite_tmp.pdf").apply {
+                        parentFile?.mkdirs()
+                    }
                 }
                 withContext(Dispatchers.IO) {
+                    FileOutputStream(tempOut).use { fos ->
+                        PdfAnnotationSaver.saveAnnotatedPdf(
+                            sourceFile = src,
+                            password = pwd,
+                            annotationsByPage = annotations,
+                            outputStream = fos
+                        )
+                    }
                     getApplication<Application>().contentResolver.openOutputStream(uri, "wt")?.use { out ->
                         tempOut.inputStream().use { input -> input.copyTo(out) }
                     } ?: throw IllegalStateException("Penyedia file tidak mengizinkan penimpaan langsung")
@@ -564,37 +587,57 @@ class PdfViewerViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun applyPageEdits(pageSpecs: List<PageSpec>, destUri: Uri?, overwriteOriginal: Boolean) {
         val src = engine.getWorkingFile() ?: return
+        val pwd = engine.getActivePassword()
         viewModelScope.launch {
             _viewerState.update { it.copy(isBusySaving = true) }
             runCatching {
-                val tempOut = File(getApplication<Application>().cacheDir, "working_pdf/page_edited.pdf")
-                FileOutputStream(tempOut).use { fos ->
-                    PdfPageManager.applyPageOperations(
-                        sourceFile = src,
-                        password = engine.getActivePassword(),
-                        pageSpecs = pageSpecs,
-                        outputStream = fos
-                    )
+                val tempOut = withContext(Dispatchers.IO) {
+                    File(getApplication<Application>().cacheDir, "working_pdf/page_edited.pdf").apply {
+                        parentFile?.mkdirs()
+                    }
                 }
+                withContext(Dispatchers.IO) {
+                    FileOutputStream(tempOut).use { fos ->
+                        PdfPageManager.applyPageOperations(
+                            sourceFile = src,
+                            password = pwd,
+                            pageSpecs = pageSpecs,
+                            outputStream = fos
+                        )
+                    }
 
-                if (destUri != null) {
-                    withContext(Dispatchers.IO) {
+                    if (destUri != null) {
                         getApplication<Application>().contentResolver.openOutputStream(destUri)?.use { out ->
                             tempOut.inputStream().use { input -> input.copyTo(out) }
                         } ?: throw IllegalStateException("Gagal menulis file salinan")
-                    }
-                } else if (overwriteOriginal && currentUri != null) {
-                    withContext(Dispatchers.IO) {
+                    } else if (overwriteOriginal && currentUri != null) {
                         getApplication<Application>().contentResolver.openOutputStream(currentUri!!, "wt")?.use { out ->
                             tempOut.inputStream().use { input -> input.copyTo(out) }
                         } ?: throw IllegalStateException("Penyedia file hanya mengizinkan baca-saja")
                     }
                 }
 
+                if (destUri != null) {
+                    currentUri = destUri
+                    currentDisplayName = withContext(Dispatchers.IO) { engine.resolveDisplayName(destUri) }
+                }
+
                 engine.openFromFile(tempOut, null)
                 wordBoxCache.clear()
                 resetEditingState()
                 val count = engine.pageCount
+                currentUri?.let { uri ->
+                    recentRepo.upsertRecentFile(
+                        RecentFile(
+                            uriString = uri.toString(),
+                            displayName = currentDisplayName,
+                            lastPage = 0,
+                            pageCount = count,
+                            lastOpenedAt = System.currentTimeMillis()
+                        )
+                    )
+                    refreshRecentFiles()
+                }
                 val ver = ++docVersionCounter
                 _viewerState.update { it.copy(currentPage = 0) }
                 _docState.value = DocumentUiState.Loaded(
@@ -703,24 +746,29 @@ class PdfViewerViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun shareCurrentPdf(activityContext: Context) {
         val file = engine.getWorkingFile() ?: return
+        val hasUnsaved = _viewerState.value.hasUnsavedChanges
+        val annotations = _viewerState.value.annotationsByPage
+        val pwd = engine.getActivePassword()
+        val rawName = currentDisplayName.replace(Regex("[^a-zA-Z0-9._-]"), "_")
+        val safeName = if (rawName.lowercase().endsWith(".pdf")) rawName else "$rawName.pdf"
         viewModelScope.launch {
             runCatching {
-                val shareFile = File(activityContext.cacheDir, "working_pdf/$currentDisplayName").apply {
-                    parentFile?.mkdirs()
-                }
-                if (_viewerState.value.hasUnsavedChanges) {
-                    FileOutputStream(shareFile).use { fos ->
-                        PdfAnnotationSaver.saveAnnotatedPdf(
-                            sourceFile = file,
-                            password = engine.getActivePassword(),
-                            annotationsByPage = _viewerState.value.annotationsByPage,
-                            outputStream = fos
-                        )
+                val shareFile = withContext(Dispatchers.IO) {
+                    val dir = File(activityContext.cacheDir, "shared_pdf").apply { mkdirs() }
+                    val target = File(dir, safeName)
+                    if (hasUnsaved) {
+                        FileOutputStream(target).use { fos ->
+                            PdfAnnotationSaver.saveAnnotatedPdf(
+                                sourceFile = file,
+                                password = pwd,
+                                annotationsByPage = annotations,
+                                outputStream = fos
+                            )
+                        }
+                    } else {
+                        file.copyTo(target, overwrite = true)
                     }
-                } else {
-                    withContext(Dispatchers.IO) {
-                        file.copyTo(shareFile, overwrite = true)
-                    }
+                    target
                 }
                 val contentUri = FileProvider.getUriForFile(
                     activityContext,
@@ -741,21 +789,27 @@ class PdfViewerViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun printCurrentPdf(activityContext: Context) {
         val file = engine.getWorkingFile() ?: return
+        val hasUnsaved = _viewerState.value.hasUnsavedChanges
+        val annotations = _viewerState.value.annotationsByPage
+        val pwd = engine.getActivePassword()
         viewModelScope.launch {
             runCatching {
-                val printFile = if (_viewerState.value.hasUnsavedChanges) {
-                    File(activityContext.cacheDir, "working_pdf/print_annotated.pdf").also { outFile ->
-                        FileOutputStream(outFile).use { fos ->
-                            PdfAnnotationSaver.saveAnnotatedPdf(
-                                sourceFile = file,
-                                password = engine.getActivePassword(),
-                                annotationsByPage = _viewerState.value.annotationsByPage,
-                                outputStream = fos
-                            )
+                val printFile = withContext(Dispatchers.IO) {
+                    if (hasUnsaved) {
+                        File(activityContext.cacheDir, "working_pdf/print_annotated.pdf").also { outFile ->
+                            outFile.parentFile?.mkdirs()
+                            FileOutputStream(outFile).use { fos ->
+                                PdfAnnotationSaver.saveAnnotatedPdf(
+                                    sourceFile = file,
+                                    password = pwd,
+                                    annotationsByPage = annotations,
+                                    outputStream = fos
+                                )
+                            }
                         }
+                    } else {
+                        file
                     }
-                } else {
-                    file
                 }
                 val printManager = activityContext.getSystemService(Context.PRINT_SERVICE) as PrintManager
                 val adapter = PdfPrintAdapter(printFile, currentDisplayName, engine.pageCount)
@@ -775,3 +829,4 @@ class PdfViewerViewModel(application: Application) : AndroidViewModel(applicatio
         engine.close()
     }
 }
+

@@ -95,3 +95,4 @@ class RecentFilesRepository(context: Context) {
         private const val MAX_RECENT = 25
     }
 }
+

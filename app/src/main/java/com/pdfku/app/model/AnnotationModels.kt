@@ -93,3 +93,4 @@ data class SavedSignature(
     val name: String,
     val strokes: List<List<NormPoint>>
 )
+

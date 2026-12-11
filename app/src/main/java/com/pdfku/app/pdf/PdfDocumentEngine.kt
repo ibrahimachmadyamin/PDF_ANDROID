@@ -11,6 +11,7 @@ import android.util.LruCache
 import com.tom_roush.pdfbox.pdmodel.PDDocument
 import com.tom_roush.pdfbox.pdmodel.encryption.InvalidPasswordException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -50,32 +51,35 @@ class PdfDocumentEngine(private val context: Context) {
     }
 
     suspend fun openFromUri(uri: Uri, password: String? = null): String = withContext(Dispatchers.IO) {
-        closeInternal()
-
         val workDir = File(context.cacheDir, "working_pdf").apply { mkdirs() }
         val targetFile = File(workDir, "current_source.pdf")
 
-        context.contentResolver.openInputStream(uri)?.use { input ->
-            FileOutputStream(targetFile).use { output ->
-                input.copyTo(output)
-            }
-        } ?: throw IllegalStateException("Tidak dapat membuka file PDF")
+        renderMutex.withLock {
+            closeInternalLocked()
+            context.contentResolver.openInputStream(uri)?.use { input ->
+                FileOutputStream(targetFile).use { output ->
+                    input.copyTo(output)
+                }
+            } ?: throw IllegalStateException("Tidak dapat membuka file PDF")
 
-        openFromFileInternal(targetFile, password)
+            openFromFileInternalLocked(targetFile, password)
+        }
         resolveDisplayName(uri)
     }
 
     suspend fun openFromFile(file: File, password: String? = null) = withContext(Dispatchers.IO) {
-        closeInternal()
         val workDir = File(context.cacheDir, "working_pdf").apply { mkdirs() }
         val targetFile = File(workDir, "current_source.pdf")
-        if (file.absolutePath != targetFile.absolutePath) {
-            file.copyTo(targetFile, overwrite = true)
+        renderMutex.withLock {
+            closeInternalLocked()
+            if (file.absolutePath != targetFile.absolutePath) {
+                file.copyTo(targetFile, overwrite = true)
+            }
+            openFromFileInternalLocked(targetFile, password)
         }
-        openFromFileInternal(targetFile, password)
     }
 
-    private fun openFromFileInternal(sourceFile: File, password: String?) {
+    private fun openFromFileInternalLocked(sourceFile: File, password: String?) {
         workingFile = sourceFile
         currentPassword = password
 
@@ -155,7 +159,7 @@ class PdfDocumentEngine(private val context: Context) {
         bitmapCache.evictAll()
     }
 
-    private fun resolveDisplayName(uri: Uri): String {
+    fun resolveDisplayName(uri: Uri): String {
         var name: String? = null
         if (uri.scheme == "content") {
             context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
@@ -172,7 +176,7 @@ class PdfDocumentEngine(private val context: Context) {
         return name?.takeIf { it.isNotBlank() } ?: "Dokumen.pdf"
     }
 
-    private fun closeInternal() {
+    private fun closeInternalLocked() {
         bitmapCache.evictAll()
         runCatching { pdfRenderer?.close() }
         runCatching { parcelFd?.close() }
@@ -182,6 +186,11 @@ class PdfDocumentEngine(private val context: Context) {
     }
 
     fun close() {
-        closeInternal()
+        runBlocking {
+            renderMutex.withLock {
+                closeInternalLocked()
+            }
+        }
     }
 }
+

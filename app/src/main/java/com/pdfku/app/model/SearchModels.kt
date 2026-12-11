@@ -10,3 +10,4 @@ data class SearchMatch(
     val rects: List<NormRect>,
     val snippet: String
 )
+
