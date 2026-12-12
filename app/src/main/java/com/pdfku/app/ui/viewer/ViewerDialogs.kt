@@ -134,15 +134,19 @@ fun JumpToPageDialog(
 
 @Composable
 fun AddTextAnnotationDialog(
+    initialText: String = "",
+    initialFontSize: Float = 18f,
+    isEditing: Boolean = false,
+    onDelete: (() -> Unit)? = null,
     onDismiss: () -> Unit,
     onConfirm: (text: String, fontSizeSp: Float) -> Unit
 ) {
-    var text by remember { mutableStateOf("") }
-    var fontSize by remember { mutableFloatStateOf(18f) }
+    var text by remember(initialText) { mutableStateOf(initialText) }
+    var fontSize by remember(initialFontSize) { mutableFloatStateOf(initialFontSize) }
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Tambah Teks") },
+        title = { Text(if (isEditing) "Edit Teks" else "Tambah Teks") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedTextField(
@@ -169,12 +173,19 @@ fun AddTextAnnotationDialog(
                 enabled = text.isNotBlank(),
                 onClick = { onConfirm(text.trim(), fontSize) }
             ) {
-                Text("Tempel")
+                Text(if (isEditing) "Simpan" else "Tempel")
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) {
-                Text("Batal")
+            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                if (isEditing && onDelete != null) {
+                    TextButton(onClick = onDelete) {
+                        Text("Hapus", color = MaterialTheme.colorScheme.error)
+                    }
+                }
+                TextButton(onClick = onDismiss) {
+                    Text("Batal")
+                }
             }
         }
     )

@@ -30,6 +30,7 @@ import com.pdfku.app.pdf.PdfPageManager
 import com.pdfku.app.pdf.PdfPasswordRequiredException
 import com.pdfku.app.pdf.PdfPrintAdapter
 import com.pdfku.app.pdf.PdfTextSearchEngine
+import com.tom_roush.pdfbox.pdmodel.encryption.InvalidPasswordException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -65,6 +66,7 @@ data class ViewerControlState(
     val hasSearched: Boolean = false,
     val searchMatches: List<SearchMatch> = emptyList(),
     val currentMatchIndex: Int = 0,
+    val searchScrollTrigger: Pair<Long, Int>? = null,
     val outline: List<OutlineEntry> = emptyList(),
     val isEditMode: Boolean = false,
     val activeTool: EditTool = EditTool.HIGHLIGHT,
@@ -104,6 +106,7 @@ class PdfViewerViewModel(application: Application) : AndroidViewModel(applicatio
     private var currentDisplayName: String = "Dokumen.pdf"
     private var currentPassword: String? = null
     private var docVersionCounter = 0L
+    private var searchTriggerCounter = 0L
 
     private val undoStack = ArrayDeque<Map<Int, List<PdfAnnotation>>>()
     private val redoStack = ArrayDeque<Map<Int, List<PdfAnnotation>>>()
@@ -180,6 +183,7 @@ class PdfViewerViewModel(application: Application) : AndroidViewModel(applicatio
                         hasSearched = false,
                         searchMatches = emptyList(),
                         currentMatchIndex = 0,
+                        searchScrollTrigger = null,
                         outline = emptyList(),
                         isEditMode = false
                     )
@@ -238,6 +242,15 @@ class PdfViewerViewModel(application: Application) : AndroidViewModel(applicatio
         return engine.renderPage(pageIndex, targetWidthPx)
     }
 
+    suspend fun renderPageRegion(
+        pageIndex: Int,
+        crop: NormRect,
+        targetWidthPx: Int,
+        targetHeightPx: Int
+    ): Bitmap? {
+        return engine.renderPageRegion(pageIndex, crop, targetWidthPx, targetHeightPx)
+    }
+
     suspend fun renderThumbnail(pageIndex: Int): Bitmap? {
         return engine.renderThumbnail(pageIndex)
     }
@@ -262,7 +275,8 @@ class PdfViewerViewModel(application: Application) : AndroidViewModel(applicatio
                 searchQuery = if (willOpen) it.searchQuery else "",
                 hasSearched = if (willOpen) it.hasSearched else false,
                 searchMatches = if (willOpen) it.searchMatches else emptyList(),
-                currentMatchIndex = 0
+                currentMatchIndex = 0,
+                searchScrollTrigger = null
             )
         }
     }
@@ -275,19 +289,35 @@ class PdfViewerViewModel(application: Application) : AndroidViewModel(applicatio
         val query = _viewerState.value.searchQuery.trim()
         val file = engine.getWorkingFile() ?: return
         if (query.isEmpty()) {
-            _viewerState.update { it.copy(searchMatches = emptyList(), currentMatchIndex = 0, hasSearched = false) }
+            _viewerState.update {
+                it.copy(
+                    searchMatches = emptyList(),
+                    currentMatchIndex = 0,
+                    searchScrollTrigger = null,
+                    hasSearched = false
+                )
+            }
             return
         }
+        val activePage = _viewerState.value.currentPage
         searchJob?.cancel()
         searchJob = viewModelScope.launch {
             _viewerState.update { it.copy(isSearching = true, hasSearched = false) }
             val matches = PdfTextSearchEngine.searchDocument(file, engine.getActivePassword(), query)
+            val startIdx = if (matches.isEmpty()) 0 else {
+                val forwardIdx = matches.indexOfFirst { it.pageIndex >= activePage }
+                if (forwardIdx >= 0) forwardIdx else 0
+            }
+            val trigger = if (matches.isNotEmpty()) {
+                ++searchTriggerCounter to matches[startIdx].pageIndex
+            } else null
             _viewerState.update {
                 it.copy(
                     isSearching = false,
                     hasSearched = true,
                     searchMatches = matches,
-                    currentMatchIndex = 0
+                    currentMatchIndex = startIdx,
+                    searchScrollTrigger = trigger
                 )
             }
         }
@@ -390,6 +420,43 @@ class PdfViewerViewModel(application: Application) : AndroidViewModel(applicatio
                 canUndo = undoStack.isNotEmpty(),
                 canRedo = false,
                 hasUnsavedChanges = true
+            )
+        }
+    }
+
+    fun updateAnnotation(updated: PdfAnnotation) {
+        val currentList = _viewerState.value.annotationsByPage[updated.pageIndex].orEmpty()
+        if (currentList.none { it.id == updated.id }) return
+        pushUndoSnapshot()
+        val currentMap = _viewerState.value.annotationsByPage.toMutableMap()
+        currentMap[updated.pageIndex] = currentList.map { if (it.id == updated.id) updated else it }
+        _viewerState.update {
+            it.copy(
+                annotationsByPage = currentMap,
+                canUndo = undoStack.isNotEmpty(),
+                canRedo = false,
+                hasUnsavedChanges = true
+            )
+        }
+    }
+
+    fun deleteAnnotationById(pageIndex: Int, id: String) {
+        val existing = _viewerState.value.annotationsByPage[pageIndex].orEmpty()
+        val remaining = existing.filterNot { it.id == id }
+        if (remaining.size == existing.size) return
+        pushUndoSnapshot()
+        val currentMap = _viewerState.value.annotationsByPage.toMutableMap()
+        if (remaining.isEmpty()) {
+            currentMap.remove(pageIndex)
+        } else {
+            currentMap[pageIndex] = remaining
+        }
+        _viewerState.update {
+            it.copy(
+                annotationsByPage = currentMap,
+                canUndo = undoStack.isNotEmpty(),
+                canRedo = false,
+                hasUnsavedChanges = currentMap.values.any { list -> list.isNotEmpty() }
             )
         }
     }
@@ -588,9 +655,31 @@ class PdfViewerViewModel(application: Application) : AndroidViewModel(applicatio
     fun applyPageEdits(pageSpecs: List<PageSpec>, destUri: Uri?, overwriteOriginal: Boolean) {
         val src = engine.getWorkingFile() ?: return
         val pwd = engine.getActivePassword()
+        val hasUnsaved = _viewerState.value.hasUnsavedChanges
+        val annotations = _viewerState.value.annotationsByPage
         viewModelScope.launch {
             _viewerState.update { it.copy(isBusySaving = true) }
             runCatching {
+                val effectiveSource: File
+                val effectivePwd: String?
+                if (hasUnsaved) {
+                    val bakedFile = withContext(Dispatchers.IO) {
+                        File(getApplication<Application>().cacheDir, "working_pdf/baked_before_page_op.pdf").apply {
+                            parentFile?.mkdirs()
+                        }
+                    }
+                    withContext(Dispatchers.IO) {
+                        FileOutputStream(bakedFile).use { fos ->
+                            PdfAnnotationSaver.saveAnnotatedPdf(src, pwd, annotations, fos)
+                        }
+                    }
+                    effectiveSource = bakedFile
+                    effectivePwd = null
+                } else {
+                    effectiveSource = src
+                    effectivePwd = pwd
+                }
+
                 val tempOut = withContext(Dispatchers.IO) {
                     File(getApplication<Application>().cacheDir, "working_pdf/page_edited.pdf").apply {
                         parentFile?.mkdirs()
@@ -599,8 +688,8 @@ class PdfViewerViewModel(application: Application) : AndroidViewModel(applicatio
                 withContext(Dispatchers.IO) {
                     FileOutputStream(tempOut).use { fos ->
                         PdfPageManager.applyPageOperations(
-                            sourceFile = src,
-                            password = pwd,
+                            sourceFile = effectiveSource,
+                            password = effectivePwd,
                             pageSpecs = pageSpecs,
                             outputStream = fos
                         )
@@ -667,13 +756,36 @@ class PdfViewerViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun extractPagesToUri(pageIndices: List<Int>, destUri: Uri) {
         val src = engine.getWorkingFile() ?: return
+        val pwd = engine.getActivePassword()
+        val hasUnsaved = _viewerState.value.hasUnsavedChanges
+        val annotations = _viewerState.value.annotationsByPage
         val specs = pageIndices.map { PageSpec(originalIndex = it, extraRotationDegrees = 0) }
         viewModelScope.launch {
             _viewerState.update { it.copy(isBusySaving = true) }
             runCatching {
+                val effectiveSource: File
+                val effectivePwd: String?
+                if (hasUnsaved) {
+                    val bakedFile = withContext(Dispatchers.IO) {
+                        File(getApplication<Application>().cacheDir, "working_pdf/baked_before_extract.pdf").apply {
+                            parentFile?.mkdirs()
+                        }
+                    }
+                    withContext(Dispatchers.IO) {
+                        FileOutputStream(bakedFile).use { fos ->
+                            PdfAnnotationSaver.saveAnnotatedPdf(src, pwd, annotations, fos)
+                        }
+                    }
+                    effectiveSource = bakedFile
+                    effectivePwd = null
+                } else {
+                    effectiveSource = src
+                    effectivePwd = pwd
+                }
+
                 withContext(Dispatchers.IO) {
                     getApplication<Application>().contentResolver.openOutputStream(destUri)?.use { out ->
-                        PdfPageManager.applyPageOperations(src, engine.getActivePassword(), specs, out)
+                        PdfPageManager.applyPageOperations(effectiveSource, effectivePwd, specs, out)
                     } ?: throw IllegalStateException("Gagal membuka file tujuan")
                 }
             }.onSuccess {
@@ -702,8 +814,13 @@ class PdfViewerViewModel(application: Application) : AndroidViewModel(applicatio
                     it.copy(isBusySaving = false, statusMessage = "Berhasil menggabungkan ${uris.size} PDF")
                 }
             }.onFailure { err ->
+                val msg = if (err is InvalidPasswordException) {
+                    "Salah satu file PDF terkunci password. Buka PDF terlebih dahulu sebelum menggabungkan."
+                } else {
+                    "Gagal menggabungkan PDF: ${err.message}"
+                }
                 _viewerState.update {
-                    it.copy(isBusySaving = false, statusMessage = "Gagal menggabungkan PDF: ${err.message}")
+                    it.copy(isBusySaving = false, statusMessage = msg)
                 }
             }
         }
@@ -713,8 +830,10 @@ class PdfViewerViewModel(application: Application) : AndroidViewModel(applicatio
         viewModelScope.launch {
             _viewerState.update { it.copy(isBusySaving = true) }
             runCatching {
-                val tempSrc = File(getApplication<Application>().cacheDir, "working_pdf/split_src.pdf").apply {
-                    parentFile?.mkdirs()
+                val tempSrc = withContext(Dispatchers.IO) {
+                    File(getApplication<Application>().cacheDir, "working_pdf/split_src.pdf").apply {
+                        parentFile?.mkdirs()
+                    }
                 }
                 withContext(Dispatchers.IO) {
                     getApplication<Application>().contentResolver.openInputStream(sourceUri)?.use { input ->
@@ -737,8 +856,13 @@ class PdfViewerViewModel(application: Application) : AndroidViewModel(applicatio
                     it.copy(isBusySaving = false, statusMessage = "PDF berhasil dipisah/diekstrak")
                 }
             }.onFailure { err ->
+                val msg = if (err is InvalidPasswordException) {
+                    "File PDF terkunci password. Buka PDF terlebih dahulu sebelum memisah."
+                } else {
+                    "Gagal memisah PDF: ${err.message}"
+                }
                 _viewerState.update {
-                    it.copy(isBusySaving = false, statusMessage = "Gagal memisah PDF: ${err.message}")
+                    it.copy(isBusySaving = false, statusMessage = msg)
                 }
             }
         }

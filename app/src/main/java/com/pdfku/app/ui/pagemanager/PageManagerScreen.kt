@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -28,8 +29,10 @@ import androidx.compose.material.icons.automirrored.filled.RotateRight
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.DeleteOutline
+import androidx.compose.material.icons.filled.Deselect
 import androidx.compose.material.icons.filled.RadioButtonUnchecked
 import androidx.compose.material.icons.filled.Save
+import androidx.compose.material.icons.filled.SelectAll
 import androidx.compose.material3.BottomAppBar
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -88,13 +91,32 @@ fun PageManagerScreen(
 
     Scaffold(
         topBar = {
+            val allSelected = pages.isNotEmpty() && selectedUids.size == pages.size
             TopAppBar(
                 navigationIcon = {
                     IconButton(onClick = onBack) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Kembali")
                     }
                 },
-                title = { Text("Kelola Halaman (${pages.size})") }
+                title = { Text("Kelola Halaman (${pages.size})") },
+                actions = {
+                    IconButton(
+                        enabled = pages.isNotEmpty(),
+                        onClick = {
+                            if (allSelected) {
+                                selectedUids.clear()
+                            } else {
+                                selectedUids.clear()
+                                selectedUids.addAll(pages.map { it.uid })
+                            }
+                        }
+                    ) {
+                        Icon(
+                            imageVector = if (allSelected) Icons.Default.Deselect else Icons.Default.SelectAll,
+                            contentDescription = if (allSelected) "Batal pilih semua" else "Pilih semua"
+                        )
+                    }
+                }
             )
         },
         bottomBar = {
@@ -176,13 +198,18 @@ fun PageManagerScreen(
                                 }
                         ) {
                             thumb?.let { bmp ->
+                                val rotScale = if (item.extraRotation % 180 != 0) 0.75f else 1f
                                 Image(
                                     bitmap = bmp.asImageBitmap(),
-                                    contentDescription = "Halaman ${item.originalIndex + 1}",
+                                    contentDescription = "Halaman ${index + 1}",
                                     contentScale = ContentScale.Fit,
                                     modifier = Modifier
                                         .matchParentSize()
-                                        .graphicsLayer { rotationZ = item.extraRotation.toFloat() }
+                                        .graphicsLayer {
+                                            rotationZ = item.extraRotation.toFloat()
+                                            scaleX = rotScale
+                                            scaleY = rotScale
+                                        }
                                 )
                             }
                             Icon(
@@ -193,21 +220,23 @@ fun PageManagerScreen(
                                     .align(Alignment.TopEnd)
                                     .padding(6.dp)
                             )
+                            val rotLabel = if (item.extraRotation != 0) " • ${item.extraRotation}°" else ""
                             Text(
-                                text = "Asli #${item.originalIndex + 1}",
+                                text = "Hal. ${index + 1} (Asli #${item.originalIndex + 1}$rotLabel)",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = Color.White,
                                 modifier = Modifier
                                     .align(Alignment.BottomStart)
                                     .padding(6.dp)
-                                    .background(Color.Black.copy(alpha = 0.6f), RoundedCornerShape(6.dp))
+                                    .background(Color.Black.copy(alpha = 0.65f), RoundedCornerShape(6.dp))
                                     .padding(horizontal = 6.dp, vertical = 2.dp)
                             )
                         }
 
                         Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(top = 4.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             IconButton(
@@ -215,34 +244,62 @@ fun PageManagerScreen(
                                 onClick = {
                                     val moved = pages.removeAt(index)
                                     pages.add(index - 1, moved)
-                                }
+                                },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(38.dp)
                             ) {
-                                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Pindah kiri")
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                                    contentDescription = "Pindah kiri",
+                                    modifier = Modifier.size(20.dp)
+                                )
                             }
                             IconButton(
                                 onClick = {
                                     pages[index] = item.copy(extraRotation = (item.extraRotation + 90) % 360)
-                                }
+                                },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(38.dp)
                             ) {
-                                Icon(Icons.AutoMirrored.Filled.RotateRight, contentDescription = "Putar 90°")
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Filled.RotateRight,
+                                    contentDescription = "Putar 90°",
+                                    modifier = Modifier.size(20.dp)
+                                )
                             }
                             IconButton(
                                 enabled = pages.size > 1,
                                 onClick = {
                                     selectedUids.remove(item.uid)
                                     pages.removeAt(index)
-                                }
+                                },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(38.dp)
                             ) {
-                                Icon(Icons.Default.DeleteOutline, contentDescription = "Hapus halaman")
+                                Icon(
+                                    imageVector = Icons.Default.DeleteOutline,
+                                    contentDescription = "Hapus halaman",
+                                    modifier = Modifier.size(20.dp)
+                                )
                             }
                             IconButton(
                                 enabled = index < pages.lastIndex,
                                 onClick = {
                                     val moved = pages.removeAt(index)
                                     pages.add(index + 1, moved)
-                                }
+                                },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(38.dp)
                             ) {
-                                Icon(Icons.AutoMirrored.Filled.ArrowForward, contentDescription = "Pindah kanan")
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Filled.ArrowForward,
+                                    contentDescription = "Pindah kanan",
+                                    modifier = Modifier.size(20.dp)
+                                )
                             }
                         }
                     }

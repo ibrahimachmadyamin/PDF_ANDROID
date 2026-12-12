@@ -17,14 +17,17 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.ColorMatrix
+import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
@@ -34,7 +37,11 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
 import com.pdfku.app.model.EditTool
 import com.pdfku.app.model.MarkupType
 import com.pdfku.app.model.NormPoint
@@ -44,7 +51,11 @@ import com.pdfku.app.model.ReadingMode
 import com.pdfku.app.model.SavedSignature
 import com.pdfku.app.model.SearchMatch
 import com.pdfku.app.model.TextBox
+import kotlinx.coroutines.delay
 import java.util.UUID
+import kotlin.math.ceil
+import kotlin.math.floor
+import kotlin.math.roundToInt
 
 private val DarkInvertColorFilter = ColorFilter.colorMatrix(
     ColorMatrix(
@@ -68,11 +79,18 @@ private val SepiaColorFilter = ColorFilter.colorMatrix(
     )
 )
 
+private data class RegionTile(
+    val bitmap: Bitmap,
+    val crop: NormRect
+)
+
 @Composable
 fun PdfPageCanvas(
     pageIndex: Int,
     docVersion: Long,
     aspectRatio: Float,
+    zoomScale: Float,
+    containerWindowBounds: Rect,
     readingMode: ReadingMode,
     searchMatches: List<SearchMatch>,
     activeSearchMatch: SearchMatch?,
@@ -83,20 +101,29 @@ fun PdfPageCanvas(
     strokeWidthNorm: Float,
     selectedSignature: SavedSignature?,
     renderPage: suspend (Int, Int) -> Bitmap?,
+    renderPageRegion: suspend (Int, NormRect, Int, Int) -> Bitmap?,
     loadWordBoxes: suspend (Int) -> List<TextBox>,
     onAddAnnotation: (PdfAnnotation) -> Unit,
+    onUpdateAnnotation: (PdfAnnotation) -> Unit,
     onEraseNear: (NormPoint) -> Unit,
     onRequestTextAt: (NormPoint) -> Unit,
+    onRequestEditText: (PdfAnnotation.TextAnnotation) -> Unit,
     onRequestSignaturePicker: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     var bitmap by remember(pageIndex, docVersion) { mutableStateOf<Bitmap?>(null) }
+    var regionTile by remember(pageIndex, docVersion) { mutableStateOf<RegionTile?>(null) }
     var wordBoxes by remember(pageIndex, docVersion) { mutableStateOf<List<TextBox>>(emptyList()) }
+    var pageWindowBounds by remember { mutableStateOf(Rect.Zero) }
 
-    // Live drawing states
+    // Live drawing / moving states
     var activePenPoints by remember { mutableStateOf<List<NormPoint>>(emptyList()) }
     var dragStartNorm by remember { mutableStateOf<NormPoint?>(null) }
     var dragEndNorm by remember { mutableStateOf<NormPoint?>(null) }
+    var movingAnnotation by remember { mutableStateOf<PdfAnnotation?>(null) }
+    var moveLastNorm by remember { mutableStateOf<NormPoint?>(null) }
+
+    val latestAnnotations by rememberUpdatedState(annotations)
 
     val colorFilter = when (readingMode) {
         ReadingMode.NORMAL -> null
@@ -109,12 +136,56 @@ fun PdfPageCanvas(
             .fillMaxWidth()
             .aspectRatio(1f / aspectRatio.coerceIn(0.25f, 4f))
             .background(if (readingMode == ReadingMode.DARK_INVERT) Color(0xFF121212) else Color.White)
+            .onGloballyPositioned { coords ->
+                pageWindowBounds = coords.boundsInWindow()
+            }
     ) {
-        val widthPx = with(LocalDensity.current) { maxWidth.toPx().toInt() }
-        val renderWidth = (widthPx * 2).coerceIn(720, 2048)
+        val baseWidthPx = with(LocalDensity.current) { maxWidth.toPx().toInt() }
+        val renderWidth = (baseWidthPx * 1.5f).toInt().coerceIn(900, 2200)
 
         LaunchedEffect(pageIndex, docVersion, renderWidth) {
             bitmap = renderPage(pageIndex, renderWidth)
+        }
+
+        // Compute quantized visible crop when zoomed for HD vector re-rendering
+        val quantizedCrop: NormRect? = if (
+            zoomScale > 1.18f &&
+            !pageWindowBounds.isEmpty &&
+            !containerWindowBounds.isEmpty &&
+            pageWindowBounds.overlaps(containerWindowBounds)
+        ) {
+            val interLeft = maxOf(pageWindowBounds.left, containerWindowBounds.left)
+            val interTop = maxOf(pageWindowBounds.top, containerWindowBounds.top)
+            val interRight = minOf(pageWindowBounds.right, containerWindowBounds.right)
+            val interBottom = minOf(pageWindowBounds.bottom, containerWindowBounds.bottom)
+            if (interRight > interLeft && interBottom > interTop) {
+                val pw = pageWindowBounds.width.coerceAtLeast(1f)
+                val ph = pageWindowBounds.height.coerceAtLeast(1f)
+                val margin = 0.05f
+                val l = floor((((interLeft - pageWindowBounds.left) / pw) - margin).coerceIn(0f, 0.98f) * 50f) / 50f
+                val t = floor((((interTop - pageWindowBounds.top) / ph) - margin).coerceIn(0f, 0.98f) * 50f) / 50f
+                val r = ceil((((interRight - pageWindowBounds.left) / pw) + margin).coerceIn(0.02f, 1f) * 50f) / 50f
+                val b = ceil((((interBottom - pageWindowBounds.top) / ph) + margin).coerceIn(0.02f, 1f) * 50f) / 50f
+                if (r - l > 0.02f && b - t > 0.02f) NormRect(l, t, r, b) else null
+            } else null
+        } else null
+
+        val quantizedScaleKey = (zoomScale * 10f).roundToInt()
+
+        LaunchedEffect(pageIndex, docVersion, quantizedScaleKey, quantizedCrop) {
+            if (zoomScale <= 1.18f || quantizedCrop == null) {
+                regionTile = null
+                return@LaunchedEffect
+            }
+            delay(90)
+            val pw = pageWindowBounds.width.coerceAtLeast(1f)
+            val ph = pageWindowBounds.height.coerceAtLeast(1f)
+            val targetW = (quantizedCrop.width * pw * 1.25f).roundToInt()
+            val targetH = (quantizedCrop.height * ph * 1.25f).roundToInt()
+            val hdBmp = renderPageRegion(pageIndex, quantizedCrop, targetW, targetH)
+            if (hdBmp != null) {
+                regionTile = RegionTile(hdBmp, quantizedCrop)
+            }
         }
 
         LaunchedEffect(pageIndex, docVersion, isEditMode, activeTool) {
@@ -138,6 +209,7 @@ fun PdfPageCanvas(
                 contentDescription = "Halaman ${pageIndex + 1}",
                 contentScale = ContentScale.FillBounds,
                 colorFilter = colorFilter,
+                filterQuality = FilterQuality.High,
                 modifier = Modifier.fillMaxSize()
             )
         }
@@ -150,7 +222,16 @@ fun PdfPageCanvas(
                         val h = size.height.toFloat().coerceAtLeast(1f)
                         val normPt = NormPoint((offset.x / w).coerceIn(0f, 1f), (offset.y / h).coerceIn(0f, 1f))
                         when (activeTool) {
-                            EditTool.TEXT -> onRequestTextAt(normPt)
+                            EditTool.TEXT -> {
+                                val hitText = latestAnnotations.lastOrNull { ann ->
+                                    ann is PdfAnnotation.TextAnnotation && isPointInTextBox(normPt, ann)
+                                } as? PdfAnnotation.TextAnnotation
+                                if (hitText != null) {
+                                    onRequestEditText(hitText)
+                                } else {
+                                    onRequestTextAt(normPt)
+                                }
+                            }
                             EditTool.SIGNATURE -> {
                                 val sig = selectedSignature
                                 if (sig == null) {
@@ -181,7 +262,6 @@ fun PdfPageCanvas(
                     }
                 }
                 .pointerInput(pageIndex, activeTool, selectedColorArgb, strokeWidthNorm, selectedSignature, wordBoxes) {
-                    if (activeTool == EditTool.TEXT) return@pointerInput
                     detectDragGestures(
                         onDragStart = { offset ->
                             val w = size.width.toFloat().coerceAtLeast(1f)
@@ -191,10 +271,30 @@ fun PdfPageCanvas(
                                 EditTool.PEN -> activePenPoints = listOf(pt)
                                 EditTool.HIGHLIGHT,
                                 EditTool.UNDERLINE,
-                                EditTool.STRIKETHROUGH,
-                                EditTool.SIGNATURE -> {
+                                EditTool.STRIKETHROUGH -> {
                                     dragStartNorm = pt
                                     dragEndNorm = pt
+                                }
+                                EditTool.TEXT -> {
+                                    val hitText = latestAnnotations.lastOrNull { ann ->
+                                        ann is PdfAnnotation.TextAnnotation && isPointInTextBox(pt, ann)
+                                    }
+                                    if (hitText != null) {
+                                        movingAnnotation = hitText
+                                        moveLastNorm = pt
+                                    }
+                                }
+                                EditTool.SIGNATURE -> {
+                                    val hitSig = latestAnnotations.lastOrNull { ann ->
+                                        ann is PdfAnnotation.SignatureAnnotation && ann.rect.contains(pt.x, pt.y, 0.02f)
+                                    }
+                                    if (hitSig != null) {
+                                        movingAnnotation = hitSig
+                                        moveLastNorm = pt
+                                    } else {
+                                        dragStartNorm = pt
+                                        dragEndNorm = pt
+                                    }
                                 }
                                 EditTool.ERASER -> onEraseNear(pt)
                                 else -> Unit
@@ -208,17 +308,47 @@ fun PdfPageCanvas(
                                 (change.position.x / w).coerceIn(0f, 1f),
                                 (change.position.y / h).coerceIn(0f, 1f)
                             )
-                            when (activeTool) {
-                                EditTool.PEN -> activePenPoints = activePenPoints + pt
-                                EditTool.HIGHLIGHT,
-                                EditTool.UNDERLINE,
-                                EditTool.STRIKETHROUGH,
-                                EditTool.SIGNATURE -> dragEndNorm = pt
-                                EditTool.ERASER -> onEraseNear(pt)
-                                else -> Unit
+                            val activeMoving = movingAnnotation
+                            val prevPt = moveLastNorm
+                            if (activeMoving != null && prevPt != null) {
+                                val dx = pt.x - prevPt.x
+                                val dy = pt.y - prevPt.y
+                                moveLastNorm = pt
+                                movingAnnotation = when (activeMoving) {
+                                    is PdfAnnotation.TextAnnotation -> activeMoving.copy(
+                                        x = (activeMoving.x + dx).coerceIn(0f, 0.95f),
+                                        y = (activeMoving.y + dy).coerceIn(0.02f, 0.98f)
+                                    )
+                                    is PdfAnnotation.SignatureAnnotation -> {
+                                        val rw = activeMoving.rect.width
+                                        val rh = activeMoving.rect.height
+                                        val nl = (activeMoving.rect.left + dx).coerceIn(0f, (1f - rw).coerceAtLeast(0f))
+                                        val nt = (activeMoving.rect.top + dy).coerceIn(0f, (1f - rh).coerceAtLeast(0f))
+                                        activeMoving.copy(rect = NormRect(nl, nt, nl + rw, nt + rh))
+                                    }
+                                    else -> activeMoving
+                                }
+                            } else {
+                                when (activeTool) {
+                                    EditTool.PEN -> activePenPoints = activePenPoints + pt
+                                    EditTool.HIGHLIGHT,
+                                    EditTool.UNDERLINE,
+                                    EditTool.STRIKETHROUGH,
+                                    EditTool.SIGNATURE -> dragEndNorm = pt
+                                    EditTool.ERASER -> onEraseNear(pt)
+                                    else -> Unit
+                                }
                             }
                         },
                         onDragEnd = {
+                            val activeMoving = movingAnnotation
+                            if (activeMoving != null) {
+                                onUpdateAnnotation(activeMoving)
+                                movingAnnotation = null
+                                moveLastNorm = null
+                                return@detectDragGestures
+                            }
+
                             when (activeTool) {
                                 EditTool.PEN -> {
                                     if (activePenPoints.size >= 2) {
@@ -295,6 +425,8 @@ fun PdfPageCanvas(
                             activePenPoints = emptyList()
                             dragStartNorm = null
                             dragEndNorm = null
+                            movingAnnotation = null
+                            moveLastNorm = null
                         }
                     )
                 }
@@ -302,13 +434,33 @@ fun PdfPageCanvas(
             Modifier
         }
 
-        // Overlay Canvas for Search Matches, Annotations, and Active Gesture Preview
+        // Overlay Canvas for HD Region Tile, Search Matches, Annotations, and Live Gesture Preview
         Box(
             modifier = Modifier
                 .fillMaxSize()
                 .then(editPointerModifier)
         ) {
             Canvas(modifier = Modifier.fillMaxSize()) {
+                // 0. High-DPI zoomed viewport tile
+                val tile = regionTile
+                if (tile != null && !tile.bitmap.isRecycled && zoomScale > 1.18f) {
+                    val dstOffset = IntOffset(
+                        x = (tile.crop.left * size.width).roundToInt(),
+                        y = (tile.crop.top * size.height).roundToInt()
+                    )
+                    val dstSize = IntSize(
+                        width = (tile.crop.width * size.width).roundToInt().coerceAtLeast(1),
+                        height = (tile.crop.height * size.height).roundToInt().coerceAtLeast(1)
+                    )
+                    drawImage(
+                        image = tile.bitmap.asImageBitmap(),
+                        dstOffset = dstOffset,
+                        dstSize = dstSize,
+                        colorFilter = colorFilter,
+                        filterQuality = FilterQuality.High
+                    )
+                }
+
                 // 1. Search highlights
                 for (match in searchMatches) {
                     val isActive = match == activeSearchMatch
@@ -322,9 +474,11 @@ fun PdfPageCanvas(
                     }
                 }
 
-                // 2. Saved/session annotations
+                // 2. Saved/session annotations (with live preview for dragged item)
+                val activeMove = movingAnnotation
                 for (ann in annotations) {
-                    drawAnnotation(ann)
+                    val effective = if (activeMove != null && ann.id == activeMove.id) activeMove else ann
+                    drawAnnotation(effective)
                 }
 
                 // 3. Live pen stroke
@@ -354,12 +508,22 @@ fun PdfPageCanvas(
                     )
                 }
             }
-
-            // Text annotations rendered cleanly with Compose Text/Canvas fallback
-            // Actually drawing text via nativeCanvas inside Canvas keeps scale exact when zooming!
-            // Let's draw text annotations directly via Android Paint on drawContext.canvas.nativeCanvas below.
         }
     }
+}
+
+private fun isPointInTextBox(pt: NormPoint, ann: PdfAnnotation.TextAnnotation): Boolean {
+    val lines = ann.text.lines()
+    val maxChars = (lines.maxOfOrNull { it.length } ?: 4).coerceIn(4, 30)
+    val approxW = (maxChars * 0.015f).coerceIn(0.12f, 0.65f)
+    val approxH = (lines.size.coerceAtLeast(1) * 0.035f).coerceIn(0.04f, 0.35f)
+    val box = NormRect(
+        left = (ann.x - 0.02f).coerceIn(0f, 1f),
+        top = (ann.y - 0.035f).coerceIn(0f, 1f),
+        right = (ann.x + approxW).coerceIn(0f, 1f),
+        bottom = (ann.y + approxH).coerceIn(0f, 1f)
+    )
+    return box.contains(pt.x, pt.y, 0.02f)
 }
 
 private fun snapMarkupToWords(dragRect: NormRect, words: List<TextBox>): List<NormRect> {
@@ -367,7 +531,6 @@ private fun snapMarkupToWords(dragRect: NormRect, words: List<TextBox>): List<No
     val hit = words.filter { it.rect.intersects(dragRect) }.map { it.rect }
     if (hit.isEmpty()) return listOf(dragRect)
 
-    // Merge words on the same horizontal line
     val sorted = hit.sortedWith(compareBy({ (it.top * 40).toInt() }, { it.left }))
     val merged = mutableListOf<NormRect>()
     var cur = sorted.first()
@@ -458,7 +621,7 @@ private fun DrawScope.drawAnnotation(ann: PdfAnnotation) {
             val paint = android.graphics.Paint().apply {
                 isAntiAlias = true
                 color = ann.colorArgb
-                textSize = (ann.fontSizeSp * (size.height / 800f)).coerceIn(14f, 96f)
+                textSize = (ann.fontSizeSp * (size.height / 800f)).coerceIn(14f, 220f)
                 typeface = android.graphics.Typeface.DEFAULT_BOLD
             }
             val lines = ann.text.lines()

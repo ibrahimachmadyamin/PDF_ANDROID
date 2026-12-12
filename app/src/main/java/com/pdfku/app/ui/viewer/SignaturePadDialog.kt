@@ -231,7 +231,7 @@ fun SignaturePadDialog(
             if (selectedTab == 0) {
                 Button(
                     enabled = strokes.isNotEmpty(),
-                    onClick = { onSaveAndUse(sigName, strokes.toList()) }
+                    onClick = { onSaveAndUse(sigName, normalizeSignatureStrokes(strokes.toList())) }
                 ) {
                     Text("Simpan & Tempel")
                 }
@@ -243,5 +243,28 @@ fun SignaturePadDialog(
             }
         }
     )
+}
+
+private fun normalizeSignatureStrokes(strokes: List<List<NormPoint>>): List<List<NormPoint>> {
+    val allPts = strokes.flatten()
+    if (allPts.isEmpty()) return strokes
+    val minX = allPts.minOf { it.x }
+    val maxX = allPts.maxOf { it.x }
+    val minY = allPts.minOf { it.y }
+    val maxY = allPts.maxOf { it.y }
+    val spanX = (maxX - minX).coerceAtLeast(0.02f)
+    val spanY = (maxY - minY).coerceAtLeast(0.02f)
+    val targetSpan = 0.88f
+    val scale = minOf(targetSpan / spanX, targetSpan / spanY)
+    val offsetX = 0.5f - ((minX + maxX) / 2f) * scale
+    val offsetY = 0.5f - ((minY + maxY) / 2f) * scale
+    return strokes.map { stroke ->
+        stroke.map { pt ->
+            NormPoint(
+                x = (pt.x * scale + offsetX).coerceIn(0.04f, 0.96f),
+                y = (pt.y * scale + offsetY).coerceIn(0.04f, 0.96f)
+            )
+        }
+    }
 }
 

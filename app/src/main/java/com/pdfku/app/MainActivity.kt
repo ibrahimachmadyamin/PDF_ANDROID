@@ -292,6 +292,9 @@ class MainActivity : ComponentActivity() {
                                     savedSignatures = savedSignatures,
                                     getPageAspectRatio = { viewModel.getPageAspectRatio(it) },
                                     renderPage = { idx, w -> viewModel.renderPage(idx, w) },
+                                    renderPageRegion = { idx, crop, w, h ->
+                                        viewModel.renderPageRegion(idx, crop, w, h)
+                                    },
                                     renderThumbnail = { idx -> viewModel.renderThumbnail(idx) },
                                     loadWordBoxes = { idx -> viewModel.getPageWordBoxes(idx) },
                                     onBack = { attemptCloseViewer() },
@@ -312,6 +315,10 @@ class MainActivity : ComponentActivity() {
                                     },
                                     onDeleteSignature = { viewModel.deleteSavedSignature(it) },
                                     onAddAnnotation = { viewModel.addAnnotation(it) },
+                                    onUpdateAnnotation = { viewModel.updateAnnotation(it) },
+                                    onDeleteAnnotation = { pageIdx, id ->
+                                        viewModel.deleteAnnotationById(pageIdx, id)
+                                    },
                                     onEraseNear = { pageIdx, pt -> viewModel.eraseAnnotationsNear(pageIdx, pt) },
                                     onUndo = { viewModel.undo() },
                                     onRedo = { viewModel.redo() },

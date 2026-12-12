@@ -49,7 +49,8 @@ import com.pdfku.app.model.EditTool
 private val PaletteColors = listOf(
     0xFFFFEB3B.toInt(), // Yellow
     0xFF66BB6A.toInt(), // Green
-    0xFF42A5F5.toInt(), // Blue
+    0xFF42A5F5.toInt(), // Light Blue
+    0xFF1565C0.toInt(), // Dark Blue Ink
     0xFFE53935.toInt(), // Red
     0xFFAB47BC.toInt(), // Purple
     0xFF111111.toInt()  // Black

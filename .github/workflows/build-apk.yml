@@ -36,7 +36,7 @@ jobs:
       - name: Prepare APK artifacts
         run: |
           mkdir -p release-apks
-          cp app/build/outputs/apk/release/app-release.apk "release-apks/PDFKu-v1.0.${{ github.run_number }}.apk"
+          cp app/build/outputs/apk/release/app-release.apk "release-apks/PDFKu-v1.1.${{ github.run_number }}.apk"
           cp app/build/outputs/apk/release/app-release.apk "release-apks/PDFKu-latest.apk"
 
       - name: Upload APK artifact
@@ -48,11 +48,11 @@ jobs:
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v1.0.${{ github.run_number }}
-          name: PDFKu v1.0.${{ github.run_number }}
+          tag_name: v1.1.${{ github.run_number }}
+          name: PDFKu v1.1.${{ github.run_number }}
           generate_release_notes: true
           make_latest: true
           files: |
-            release-apks/PDFKu-v1.0.${{ github.run_number }}.apk
+            release-apks/PDFKu-v1.1.${{ github.run_number }}.apk
             release-apks/PDFKu-latest.apk
 
