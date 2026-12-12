@@ -15,6 +15,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -79,10 +80,14 @@ private val SepiaColorFilter = ColorFilter.colorMatrix(
     )
 )
 
-private data class RegionTile(
-    val bitmap: Bitmap,
-    val crop: NormRect
-)
+private const val TILE_PX = 768
+private const val TILE_MARGIN_PX = 256f
+private const val TILE_MIN_ZOOM = 1.35f
+private val ZOOM_LEVELS = intArrayOf(2, 3, 4, 6)
+
+private data class TileKey(val level: Int, val tx: Int, val ty: Int)
+
+private data class TileWindow(val level: Int, val tx0: Int, val tx1: Int, val ty0: Int, val ty1: Int)
 
 @Composable
 fun PdfPageCanvas(
@@ -112,7 +117,7 @@ fun PdfPageCanvas(
     modifier: Modifier = Modifier
 ) {
     var bitmap by remember(pageIndex, docVersion) { mutableStateOf<Bitmap?>(null) }
-    var regionTile by remember(pageIndex, docVersion) { mutableStateOf<RegionTile?>(null) }
+    val tiles = remember(pageIndex, docVersion) { mutableStateMapOf<TileKey, Bitmap>() }
     var wordBoxes by remember(pageIndex, docVersion) { mutableStateOf<List<TextBox>>(emptyList()) }
     var pageWindowBounds by remember { mutableStateOf(Rect.Zero) }
 
@@ -140,52 +145,91 @@ fun PdfPageCanvas(
                 pageWindowBounds = coords.boundsInWindow()
             }
     ) {
-        val baseWidthPx = with(LocalDensity.current) { maxWidth.toPx().toInt() }
-        val renderWidth = (baseWidthPx * 1.5f).toInt().coerceIn(900, 2200)
+        val zoomedWidthPx = with(LocalDensity.current) { maxWidth.toPx() }
+        // Width of the page at zoom 1x - stays constant while zooming so the base bitmap is NOT re-rendered per zoom step
+        val baseW = zoomedWidthPx / zoomScale.coerceAtLeast(1f)
+        val renderWidth = ((baseW * 1.6f / 50f).roundToInt() * 50).coerceIn(900, 2048)
+        val safeRatio = aspectRatio.coerceIn(0.25f, 4f)
 
         LaunchedEffect(pageIndex, docVersion, renderWidth) {
             bitmap = renderPage(pageIndex, renderWidth)
         }
 
-        // Compute quantized visible crop when zoomed for HD vector re-rendering
-        val quantizedCrop: NormRect? = if (
-            zoomScale > 1.18f &&
+        // Choose a zoom level bucket so tiles are rendered at >= screen density (crisp) without re-rendering on every pinch step
+        val tileLevel: Int = if (zoomScale > TILE_MIN_ZOOM) {
+            ZOOM_LEVELS.firstOrNull { it >= zoomScale - 0.01f } ?: ZOOM_LEVELS.last()
+        } else 0
+
+        val tileWindow: TileWindow? = if (
+            tileLevel > 0 &&
             !pageWindowBounds.isEmpty &&
             !containerWindowBounds.isEmpty &&
             pageWindowBounds.overlaps(containerWindowBounds)
         ) {
+            val levelW = baseW * tileLevel
+            val levelH = levelW * safeRatio
+            val pw = pageWindowBounds.width.coerceAtLeast(1f)
+            val ph = pageWindowBounds.height.coerceAtLeast(1f)
             val interLeft = maxOf(pageWindowBounds.left, containerWindowBounds.left)
             val interTop = maxOf(pageWindowBounds.top, containerWindowBounds.top)
             val interRight = minOf(pageWindowBounds.right, containerWindowBounds.right)
             val interBottom = minOf(pageWindowBounds.bottom, containerWindowBounds.bottom)
             if (interRight > interLeft && interBottom > interTop) {
-                val pw = pageWindowBounds.width.coerceAtLeast(1f)
-                val ph = pageWindowBounds.height.coerceAtLeast(1f)
-                val margin = 0.05f
-                val l = floor((((interLeft - pageWindowBounds.left) / pw) - margin).coerceIn(0f, 0.98f) * 50f) / 50f
-                val t = floor((((interTop - pageWindowBounds.top) / ph) - margin).coerceIn(0f, 0.98f) * 50f) / 50f
-                val r = ceil((((interRight - pageWindowBounds.left) / pw) + margin).coerceIn(0.02f, 1f) * 50f) / 50f
-                val b = ceil((((interBottom - pageWindowBounds.top) / ph) + margin).coerceIn(0.02f, 1f) * 50f) / 50f
-                if (r - l > 0.02f && b - t > 0.02f) NormRect(l, t, r, b) else null
+                val cols = ceil(levelW / TILE_PX).toInt().coerceAtLeast(1)
+                val rows = ceil(levelH / TILE_PX).toInt().coerceAtLeast(1)
+                val vx0 = ((interLeft - pageWindowBounds.left) / pw) * levelW - TILE_MARGIN_PX
+                val vx1 = ((interRight - pageWindowBounds.left) / pw) * levelW + TILE_MARGIN_PX
+                val vy0 = ((interTop - pageWindowBounds.top) / ph) * levelH - TILE_MARGIN_PX
+                val vy1 = ((interBottom - pageWindowBounds.top) / ph) * levelH + TILE_MARGIN_PX
+                TileWindow(
+                    level = tileLevel,
+                    tx0 = floor(vx0 / TILE_PX).toInt().coerceIn(0, cols - 1),
+                    tx1 = floor((vx1 - 1f) / TILE_PX).toInt().coerceIn(0, cols - 1),
+                    ty0 = floor(vy0 / TILE_PX).toInt().coerceIn(0, rows - 1),
+                    ty1 = floor((vy1 - 1f) / TILE_PX).toInt().coerceIn(0, rows - 1)
+                )
             } else null
         } else null
 
-        val quantizedScaleKey = (zoomScale * 10f).roundToInt()
+        val baseWKey = baseW.roundToInt()
 
-        LaunchedEffect(pageIndex, docVersion, quantizedScaleKey, quantizedCrop) {
-            if (zoomScale <= 1.18f || quantizedCrop == null) {
-                regionTile = null
+        LaunchedEffect(pageIndex, docVersion, tileWindow, baseWKey) {
+            val win = tileWindow
+            if (win == null) {
+                if (tiles.isNotEmpty()) tiles.clear()
                 return@LaunchedEffect
             }
-            delay(90)
-            val pw = pageWindowBounds.width.coerceAtLeast(1f)
-            val ph = pageWindowBounds.height.coerceAtLeast(1f)
-            val targetW = (quantizedCrop.width * pw * 1.25f).roundToInt()
-            val targetH = (quantizedCrop.height * ph * 1.25f).roundToInt()
-            val hdBmp = renderPageRegion(pageIndex, quantizedCrop, targetW, targetH)
-            if (hdBmp != null) {
-                regionTile = RegionTile(hdBmp, quantizedCrop)
+            delay(50)
+            val levelW = baseWKey.toFloat() * win.level
+            val levelH = levelW * safeRatio
+
+            // Drop tiles of the current level that are outside the (margin-extended) window
+            tiles.keys.filter { k ->
+                k.level == win.level && (k.tx !in win.tx0..win.tx1 || k.ty !in win.ty0..win.ty1)
+            }.forEach { tiles.remove(it) }
+
+            val cx = (win.tx0 + win.tx1) / 2f
+            val cy = (win.ty0 + win.ty1) / 2f
+            val needed = buildList {
+                for (ty in win.ty0..win.ty1) for (tx in win.tx0..win.tx1) add(tx to ty)
+            }.sortedBy { (tx, ty) -> (tx - cx) * (tx - cx) + (ty - cy) * (ty - cy) }
+
+            for ((tx, ty) in needed) {
+                val key = TileKey(win.level, tx, ty)
+                if (tiles.containsKey(key)) continue
+                val px0 = tx * TILE_PX.toFloat()
+                val py0 = ty * TILE_PX.toFloat()
+                val px1 = minOf(px0 + TILE_PX, levelW)
+                val py1 = minOf(py0 + TILE_PX, levelH)
+                val outW = (px1 - px0).roundToInt().coerceAtLeast(1)
+                val outH = (py1 - py0).roundToInt().coerceAtLeast(1)
+                val crop = NormRect(px0 / levelW, py0 / levelH, px1 / levelW, py1 / levelH)
+                val bmp = renderPageRegion(pageIndex, crop, outW, outH)
+                if (bmp != null) tiles[key] = bmp
             }
+
+            // Everything for the current level is ready: free lower/other level fallback tiles
+            tiles.keys.filter { it.level != win.level }.forEach { tiles.remove(it) }
         }
 
         LaunchedEffect(pageIndex, docVersion, isEditMode, activeTool) {
@@ -441,24 +485,30 @@ fun PdfPageCanvas(
                 .then(editPointerModifier)
         ) {
             Canvas(modifier = Modifier.fillMaxSize()) {
-                // 0. High-DPI zoomed viewport tile
-                val tile = regionTile
-                if (tile != null && !tile.bitmap.isRecycled && zoomScale > 1.18f) {
-                    val dstOffset = IntOffset(
-                        x = (tile.crop.left * size.width).roundToInt(),
-                        y = (tile.crop.top * size.height).roundToInt()
-                    )
-                    val dstSize = IntSize(
-                        width = (tile.crop.width * size.width).roundToInt().coerceAtLeast(1),
-                        height = (tile.crop.height * size.height).roundToInt().coerceAtLeast(1)
-                    )
-                    drawImage(
-                        image = tile.bitmap.asImageBitmap(),
-                        dstOffset = dstOffset,
-                        dstSize = dstSize,
-                        colorFilter = colorFilter,
-                        filterQuality = FilterQuality.High
-                    )
+                // 0. High-DPI vector tiles (lower levels first, finest on top)
+                if (tiles.isNotEmpty()) {
+                    val unit = baseW.coerceAtLeast(1f)
+                    for (key in tiles.keys.sortedBy { it.level }) {
+                        val bmp = tiles[key] ?: continue
+                        if (bmp.isRecycled) continue
+                        val levelW = unit * key.level
+                        val levelH = levelW * safeRatio
+                        val l = key.tx * TILE_PX.toFloat() / levelW
+                        val t = key.ty * TILE_PX.toFloat() / levelH
+                        val r = minOf((key.tx + 1) * TILE_PX.toFloat(), levelW) / levelW
+                        val b = minOf((key.ty + 1) * TILE_PX.toFloat(), levelH) / levelH
+                        val dl = floor(l * size.width).toInt()
+                        val dt = floor(t * size.height).toInt()
+                        val dr = ceil(r * size.width).toInt()
+                        val db = ceil(b * size.height).toInt()
+                        drawImage(
+                            image = bmp.asImageBitmap(),
+                            dstOffset = IntOffset(dl, dt),
+                            dstSize = IntSize((dr - dl).coerceAtLeast(1), (db - dt).coerceAtLeast(1)),
+                            colorFilter = colorFilter,
+                            filterQuality = FilterQuality.High
+                        )
+                    }
                 }
 
                 // 1. Search highlights

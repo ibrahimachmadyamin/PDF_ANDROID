@@ -39,7 +39,7 @@ class PdfDocumentEngine(private val context: Context) {
         override fun sizeOf(key: String, value: Bitmap): Int = value.byteCount
     }
 
-    private val regionCache = object : LruCache<String, Bitmap>(24 * 1024 * 1024) {
+    private val regionCache = object : LruCache<String, Bitmap>(80 * 1024 * 1024) {
         override fun sizeOf(key: String, value: Bitmap): Int = value.byteCount
     }
 
@@ -194,8 +194,7 @@ class PdfDocumentEngine(private val context: Context) {
             outH = (outH * scaleDown).toInt().coerceAtLeast(64)
         }
 
-        val key = "${pageIndex}_${(norm.left * 1000).toInt()}_${(norm.top * 1000).toInt()}_" +
-            "${(norm.right * 1000).toInt()}_${(norm.bottom * 1000).toInt()}_${outW}x${outH}"
+        val key = "${pageIndex}_${norm.left}_${norm.top}_${norm.right}_${norm.bottom}_${outW}x${outH}"
 
         regionCache.get(key)?.let { cached ->
             if (!cached.isRecycled) return@withContext cached

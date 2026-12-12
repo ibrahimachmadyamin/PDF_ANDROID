@@ -513,7 +513,7 @@ fun PdfViewerScreen(
                                         val oldScale = zoomScale
                                         val zoomChange = event.calculateZoom()
                                         val panChange = event.calculatePan()
-                                        val newScale = (oldScale * zoomChange).coerceIn(1f, 5f)
+                                        val newScale = (oldScale * zoomChange).coerceIn(1f, 6f)
                                         val maxPanX = (viewportW * (newScale - 1f)) / 2f
 
                                         zoomScale = newScale
