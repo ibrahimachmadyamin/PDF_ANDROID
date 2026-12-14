@@ -12,7 +12,7 @@ Unduh APK terbaru langsung dari halaman GitHub Releases:
 
 ### Mode View
 - **Buka File Fleksibel**: Storage Access Framework (SAF), *Open With* dari aplikasi lain, dan *Share Intent*.
-- **Scroll & Zoom HD:** Scroll vertikal mulus, *pinch-to-zoom* (hingga 5x) dengan render vektor ulang HD tajam, *double-tap* zoom, dan mode **Layar Penuh (Fullscreen)** dengan ketuk layar.
+- **Scroll & Zoom HD (hingga 20x):** Scroll vertikal mulus tanpa loading berkedip (*neighbor prefetching*), *pinch-to-zoom* hingga 20x (2000%) dengan render ulang tile vektor HD, *double-tap* bertingkat (`2.5x → 6x → 1x`), dan mode **Layar Penuh (Fullscreen)**.
 - **Navigasi Halaman Cepat**: Indikator `Halaman X / Y`, dialog lompat ke halaman tertentu, dan *slider* cepat di tepi kanan layar.
 - **Ingat Posisi Terakhir**: Otomatis melanjutkan ke halaman terakhir yang dibaca saat file dibuka ulang.
 - **Daftar File Terbaru (Recent)**: Layar awal menampilkan dokumen yang baru dibuka beserta posisi halaman terakhir.

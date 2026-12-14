@@ -83,14 +83,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.isSpecified
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.util.VelocityTracker
-import androidx.compose.ui.layout.boundsInWindow
-import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
@@ -108,8 +105,10 @@ import com.pdfku.app.model.PdfAnnotation
 import com.pdfku.app.model.ReadingMode
 import com.pdfku.app.model.SavedSignature
 import com.pdfku.app.model.TextBox
+import com.pdfku.app.pdf.CachedPdfBitmap
 import com.pdfku.app.viewmodel.ViewerControlState
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.util.Locale
 import java.util.UUID
@@ -125,8 +124,11 @@ fun PdfViewerScreen(
     viewerState: ViewerControlState,
     savedSignatures: List<SavedSignature>,
     getPageAspectRatio: (Int) -> Float,
-    renderPage: suspend (Int, Int) -> Bitmap?,
-    renderPageRegion: suspend (Int, NormRect, Int, Int) -> Bitmap?,
+    getCachedPage: (Int, Int) -> CachedPdfBitmap?,
+    getAnyCachedForPage: (Int) -> CachedPdfBitmap?,
+    renderPage: suspend (Int, Int) -> CachedPdfBitmap?,
+    prefetchPage: suspend (Int, Int) -> Unit,
+    renderPageRegion: suspend (Int, NormRect, Int, Int) -> CachedPdfBitmap?,
     renderThumbnail: suspend (Int) -> Bitmap?,
     loadWordBoxes: suspend (Int) -> List<TextBox>,
     onBack: () -> Unit,
@@ -168,14 +170,12 @@ fun PdfViewerScreen(
     var pendingTextTarget by remember { mutableStateOf<Pair<Int, NormPoint>?>(null) }
     var editingTextAnnotation by remember { mutableStateOf<PdfAnnotation.TextAnnotation?>(null) }
 
-    // Exit fullscreen automatically if user opens Edit Mode or Search
     LaunchedEffect(viewerState.isEditMode, viewerState.isSearchOpen) {
         if (viewerState.isEditMode || viewerState.isSearchOpen) {
             isFullScreen = false
         }
     }
 
-    // Sync Android system bars with fullscreen mode
     LaunchedEffect(isFullScreen) {
         val window = view.context.findActivity()?.window ?: return@LaunchedEffect
         val controller = WindowCompat.getInsetsController(window, view)
@@ -224,11 +224,13 @@ fun PdfViewerScreen(
             }
         }
 
-        // Native-layout zoom & 2D pan state
-        var zoomScale by remember { mutableFloatStateOf(1f) }
-        var panX by remember { mutableFloatStateOf(0f) }
+        // Deferred zoom & pan states (panX read only in graphicsLayer Draw phase + snapshotFlow)
+        val zoomScaleState = remember { mutableFloatStateOf(1f) }
+        val panXState = remember { mutableFloatStateOf(0f) }
+        val isZoomed by remember { derivedStateOf { zoomScaleState.floatValue > 1.01f } }
+        val showZoomResetPill by remember { derivedStateOf { zoomScaleState.floatValue > 1.05f } }
+
         var flingJob by remember { mutableStateOf<Job?>(null) }
-        var containerWindowBounds by remember { mutableStateOf(Rect.Zero) }
         var isScrubbing by remember { mutableStateOf(false) }
         var scrubPage by remember { mutableIntStateOf(0) }
 
@@ -447,9 +449,6 @@ fun PdfViewerScreen(
                     .fillMaxSize()
                     .then(if (isFullScreen) Modifier else Modifier.padding(padding))
                     .background(bgColor)
-                    .onGloballyPositioned { coords ->
-                        containerWindowBounds = coords.boundsInWindow()
-                    }
             ) {
                 val density = LocalDensity.current
                 val viewportW = constraints.maxWidth.toFloat().coerceAtLeast(1f)
@@ -457,7 +456,21 @@ fun PdfViewerScreen(
                 val isDrawingActive = viewerState.isEditMode && viewerState.activeTool != EditTool.NONE
                 val horizPadDp = if (isFullScreen) 0.dp else 8.dp
                 val horizPadPx = with(density) { (horizPadDp * 2).toPx() }
-                val basePageWidthDp = with(density) { (viewportW - horizPadPx).coerceAtLeast(100f).toDp() }
+                val basePageWidthPx = (viewportW - horizPadPx).coerceAtLeast(100f)
+                val basePageWidthDp = with(density) { basePageWidthPx.toDp() }
+
+                // Background neighbor page prefetching for zero-spinner scrolling
+                LaunchedEffect(visiblePage, docVersion, basePageWidthPx) {
+                    delay(100)
+                    val baseRenderWidth = ((basePageWidthPx * 1.75f / 50f).roundToInt() * 50)
+                        .coerceIn(1000, 2400)
+                    for (offset in listOf(1, -1, 2, -2, 3)) {
+                        val target = visiblePage + offset
+                        if (target in 0 until pageCount) {
+                            prefetchPage(target, baseRenderWidth)
+                        }
+                    }
+                }
 
                 Box(
                     modifier = Modifier
@@ -472,18 +485,26 @@ fun PdfViewerScreen(
                                 },
                                 onDoubleTap = { tapOffset ->
                                     flingJob?.cancel()
-                                    if (zoomScale > 1.05f) {
-                                        zoomScale = 1f
-                                        panX = 0f
+                                    val oldScale = zoomScaleState.floatValue
+                                    val oldPanX = panXState.floatValue
+                                    val targetScale = when {
+                                        oldScale < 1.5f -> 2.5f
+                                        oldScale < 4.5f -> 6f
+                                        else -> 1f
+                                    }
+                                    if (targetScale <= 1.01f) {
+                                        zoomScaleState.floatValue = 1f
+                                        panXState.floatValue = 0f
                                     } else {
-                                        val targetScale = 2.4f
                                         val maxPanX = (viewportW * (targetScale - 1f)) / 2f
-                                        val targetPanX = ((viewportW / 2f - tapOffset.x) * (targetScale - 1f))
+                                        val scaleRatio = targetScale / oldScale
+                                        val targetPanX = (tapOffset.x - viewportW / 2f -
+                                            (tapOffset.x - viewportW / 2f - oldPanX) * scaleRatio)
                                             .coerceIn(-maxPanX, maxPanX)
                                         val scrollCorrection = (listState.firstVisibleItemScrollOffset + tapOffset.y) *
-                                            (targetScale / zoomScale - 1f)
-                                        zoomScale = targetScale
-                                        panX = targetPanX
+                                            (scaleRatio - 1f)
+                                        zoomScaleState.floatValue = targetScale
+                                        panXState.floatValue = targetPanX
                                         listState.dispatchRawDelta(scrollCorrection)
                                     }
                                 }
@@ -491,12 +512,15 @@ fun PdfViewerScreen(
                         }
                         .pointerInput(isDrawingActive, viewportW, viewportH) {
                             if (isDrawingActive) return@pointerInput
+                            val touchSlop = viewConfiguration.touchSlop
                             awaitEachGesture {
                                 val firstDown = awaitFirstDown(requireUnconsumed = false)
                                 flingJob?.cancel()
                                 val velocityTracker = VelocityTracker()
                                 velocityTracker.addPosition(firstDown.uptimeMillis, firstDown.position)
                                 var hadMultiTouch = false
+                                var totalPan = 0f
+                                var gestureConsuming = false
 
                                 do {
                                     val event = awaitPointerEvent()
@@ -509,50 +533,56 @@ fun PdfViewerScreen(
                                         velocityTracker.addPosition(single.uptimeMillis, single.position)
                                     }
 
-                                    if (pointerCount >= 2 || zoomScale > 1.01f) {
-                                        val oldScale = zoomScale
+                                    val currentScale = zoomScaleState.floatValue
+                                    if (pointerCount >= 2 || currentScale > 1.01f) {
                                         val zoomChange = event.calculateZoom()
                                         val panChange = event.calculatePan()
-                                        val newScale = (oldScale * zoomChange).coerceIn(1f, 6f)
-                                        val maxPanX = (viewportW * (newScale - 1f)) / 2f
+                                        totalPan += panChange.getDistance()
 
-                                        zoomScale = newScale
-                                        panX = if (newScale <= 1.01f) {
-                                            0f
-                                        } else {
-                                            (panX + panChange.x).coerceIn(-maxPanX, maxPanX)
+                                        if (pointerCount >= 2 || (currentScale > 1.01f && totalPan > touchSlop)) {
+                                            gestureConsuming = true
                                         }
 
-                                        if (newScale != oldScale) {
-                                            val centroid = event.calculateCentroid(useCurrent = false)
-                                            val anchorY = if (centroid.isSpecified) centroid.y else viewportH / 2f
-                                            val scrollCorrection = (listState.firstVisibleItemScrollOffset + anchorY) *
-                                                (newScale / oldScale - 1f)
-                                            listState.dispatchRawDelta(scrollCorrection)
-                                        }
+                                        if (gestureConsuming) {
+                                            val newScale = (currentScale * zoomChange).coerceIn(1f, 20f)
+                                            val maxPanX = (viewportW * (newScale - 1f)) / 2f
 
-                                        if (newScale > 1.01f && panChange != Offset.Zero) {
-                                            listState.dispatchRawDelta(-panChange.y)
-                                        }
+                                            zoomScaleState.floatValue = newScale
+                                            panXState.floatValue = if (newScale <= 1.01f) {
+                                                0f
+                                            } else {
+                                                (panXState.floatValue + panChange.x).coerceIn(-maxPanX, maxPanX)
+                                            }
 
-                                        if (pointerCount >= 2 || (newScale > 1.01f && panChange.getDistance() > 2f)) {
+                                            if (newScale != currentScale) {
+                                                val centroid = event.calculateCentroid(useCurrent = false)
+                                                val anchorY = if (centroid.isSpecified) centroid.y else viewportH / 2f
+                                                val scrollCorrection = (listState.firstVisibleItemScrollOffset + anchorY) *
+                                                    (newScale / currentScale - 1f)
+                                                listState.dispatchRawDelta(scrollCorrection)
+                                            }
+
+                                            if (newScale > 1.01f && panChange != Offset.Zero) {
+                                                listState.dispatchRawDelta(-panChange.y)
+                                            }
+
                                             event.changes.forEach { it.consume() }
                                         }
                                     }
                                 } while (event.changes.any { it.pressed })
 
-                                if (zoomScale > 1.01f && !hadMultiTouch) {
+                                if (gestureConsuming && zoomScaleState.floatValue > 1.01f && !hadMultiTouch) {
                                     val velocity = velocityTracker.calculateVelocity()
                                     val vx = velocity.x
                                     val vy = velocity.y
-                                    if (kotlin.math.abs(vx) > 120f || kotlin.math.abs(vy) > 120f) {
+                                    if (kotlin.math.abs(vx) > 100f || kotlin.math.abs(vy) > 100f) {
                                         flingJob = scope.launch {
-                                            val decay = exponentialDecay<Float>(frictionMultiplier = 1.6f)
+                                            val decay = exponentialDecay<Float>(frictionMultiplier = 1.4f)
                                             launch {
-                                                val animX = Animatable(panX)
-                                                val maxPanX = (viewportW * (zoomScale - 1f)) / 2f
+                                                val animX = Animatable(panXState.floatValue)
+                                                val maxPanX = (viewportW * (zoomScaleState.floatValue - 1f)) / 2f
                                                 animX.animateDecay(vx, decay) {
-                                                    panX = value.coerceIn(-maxPanX, maxPanX)
+                                                    panXState.floatValue = value.coerceIn(-maxPanX, maxPanX)
                                                 }
                                             }
                                             launch {
@@ -572,7 +602,7 @@ fun PdfViewerScreen(
                 ) {
                     LazyColumn(
                         state = listState,
-                        userScrollEnabled = !isDrawingActive && zoomScale <= 1.01f,
+                        userScrollEnabled = !isDrawingActive && !isZoomed,
                         contentPadding = PaddingValues(
                             vertical = if (isFullScreen) 4.dp else 12.dp,
                             horizontal = horizPadDp
@@ -581,9 +611,10 @@ fun PdfViewerScreen(
                         modifier = Modifier.fillMaxSize()
                     ) {
                         items(pageCount) { pageIndex ->
+                            val currentScale = zoomScaleState.floatValue
                             val ratio = getPageAspectRatio(pageIndex).coerceIn(0.25f, 4f)
-                            val pageWidthDp = basePageWidthDp * zoomScale
-                            val pageHeightDp = (basePageWidthDp * ratio) * zoomScale
+                            val pageWidthDp = basePageWidthDp * currentScale
+                            val pageHeightDp = (basePageWidthDp * ratio) * currentScale
                             val pageMatches = viewerState.searchMatches.filter { it.pageIndex == pageIndex }
                             val pageAnnotations = viewerState.annotationsByPage[pageIndex].orEmpty()
 
@@ -601,15 +632,19 @@ fun PdfViewerScreen(
                                         .requiredWidth(pageWidthDp)
                                         .requiredHeight(pageHeightDp)
                                         .graphicsLayer {
-                                            translationX = panX
+                                            translationX = panXState.floatValue
                                         }
                                 ) {
                                     PdfPageCanvas(
                                         pageIndex = pageIndex,
                                         docVersion = docVersion,
                                         aspectRatio = ratio,
-                                        zoomScale = zoomScale,
-                                        containerWindowBounds = containerWindowBounds,
+                                        basePageWidthPx = basePageWidthPx,
+                                        viewportW = viewportW,
+                                        viewportH = viewportH,
+                                        listState = listState,
+                                        zoomScaleState = zoomScaleState,
+                                        panXState = panXState,
                                         readingMode = viewerState.readingMode,
                                         searchMatches = pageMatches,
                                         activeSearchMatch = activeMatch?.takeIf { it.pageIndex == pageIndex },
@@ -619,6 +654,8 @@ fun PdfViewerScreen(
                                         selectedColorArgb = viewerState.selectedColorArgb,
                                         strokeWidthNorm = viewerState.strokeWidthNorm,
                                         selectedSignature = viewerState.selectedSignature,
+                                        getCachedPage = getCachedPage,
+                                        getAnyCachedForPage = getAnyCachedForPage,
                                         renderPage = renderPage,
                                         renderPageRegion = renderPageRegion,
                                         loadWordBoxes = loadWordBoxes,
@@ -664,7 +701,7 @@ fun PdfViewerScreen(
                 }
 
                 // Floating page indicator & zoom reset pills
-                if (pageCount > 0 && (!isFullScreen || isScrubbing || zoomScale > 1.05f)) {
+                if (pageCount > 0 && (!isFullScreen || isScrubbing || showZoomResetPill)) {
                     Row(
                         modifier = Modifier
                             .align(Alignment.BottomCenter)
@@ -689,7 +726,7 @@ fun PdfViewerScreen(
                                 )
                             }
                         }
-                        if (zoomScale > 1.05f) {
+                        if (showZoomResetPill) {
                             Surface(
                                 shape = RoundedCornerShape(20.dp),
                                 color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.92f),
@@ -698,12 +735,12 @@ fun PdfViewerScreen(
                                     .clip(RoundedCornerShape(20.dp))
                                     .clickable {
                                         flingJob?.cancel()
-                                        zoomScale = 1f
-                                        panX = 0f
+                                        zoomScaleState.floatValue = 1f
+                                        panXState.floatValue = 0f
                                     }
                             ) {
                                 Text(
-                                    text = "${String.format(Locale.US, "%.1f", zoomScale)}x • Reset",
+                                    text = "${String.format(Locale.US, "%.1f", zoomScaleState.floatValue)}x • Reset",
                                     style = MaterialTheme.typography.labelLarge,
                                     fontWeight = FontWeight.Medium,
                                     modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)

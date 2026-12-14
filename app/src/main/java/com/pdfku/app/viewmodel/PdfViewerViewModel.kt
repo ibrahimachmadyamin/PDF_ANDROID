@@ -23,6 +23,7 @@ import com.pdfku.app.model.RecentFile
 import com.pdfku.app.model.SavedSignature
 import com.pdfku.app.model.SearchMatch
 import com.pdfku.app.model.TextBox
+import com.pdfku.app.pdf.CachedPdfBitmap
 import com.pdfku.app.pdf.PageSpec
 import com.pdfku.app.pdf.PdfAnnotationSaver
 import com.pdfku.app.pdf.PdfDocumentEngine
@@ -33,6 +34,7 @@ import com.pdfku.app.pdf.PdfTextSearchEngine
 import com.tom_roush.pdfbox.pdmodel.encryption.InvalidPasswordException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -112,6 +114,7 @@ class PdfViewerViewModel(application: Application) : AndroidViewModel(applicatio
     private val redoStack = ArrayDeque<Map<Int, List<PdfAnnotation>>>()
     private val wordBoxCache = mutableMapOf<Int, List<TextBox>>()
     private var searchJob: Job? = null
+    private var pageSaveJob: Job? = null
 
     fun cycleThemeMode() {
         val next = when (_themeMode.value) {
@@ -215,11 +218,13 @@ class PdfViewerViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun closeDocument() {
         searchJob?.cancel()
+        pageSaveJob?.cancel()
         engine.close()
         currentUri = null
         currentPassword = null
         wordBoxCache.clear()
         resetEditingState()
+        refreshRecentFiles()
         _docState.value = DocumentUiState.Idle
     }
 
@@ -230,16 +235,31 @@ class PdfViewerViewModel(application: Application) : AndroidViewModel(applicatio
         if (_viewerState.value.currentPage != clamped) {
             _viewerState.update { it.copy(currentPage = clamped) }
             currentUri?.toString()?.let { uriStr ->
-                recentRepo.updateLastPage(uriStr, clamped, count)
-                refreshRecentFiles()
+                pageSaveJob?.cancel()
+                pageSaveJob = viewModelScope.launch(Dispatchers.IO) {
+                    delay(400)
+                    recentRepo.updateLastPage(uriStr, clamped, count)
+                }
             }
         }
     }
 
     fun getPageAspectRatio(pageIndex: Int): Float = engine.getPageAspectRatio(pageIndex)
 
-    suspend fun renderPage(pageIndex: Int, targetWidthPx: Int): Bitmap? {
-        return engine.renderPage(pageIndex, targetWidthPx)
+    fun getCachedPage(pageIndex: Int, targetWidthPx: Int): CachedPdfBitmap? {
+        return engine.getCachedPage(pageIndex, targetWidthPx)
+    }
+
+    fun getAnyCachedForPage(pageIndex: Int): CachedPdfBitmap? {
+        return engine.getAnyCachedForPage(pageIndex)
+    }
+
+    suspend fun renderPage(pageIndex: Int, targetWidthPx: Int): CachedPdfBitmap? {
+        return engine.renderPage(pageIndex, targetWidthPx, isPrefetch = false)
+    }
+
+    suspend fun prefetchPage(pageIndex: Int, targetWidthPx: Int) {
+        engine.renderPage(pageIndex, targetWidthPx, isPrefetch = true)
     }
 
     suspend fun renderPageRegion(
@@ -247,7 +267,7 @@ class PdfViewerViewModel(application: Application) : AndroidViewModel(applicatio
         crop: NormRect,
         targetWidthPx: Int,
         targetHeightPx: Int
-    ): Bitmap? {
+    ): CachedPdfBitmap? {
         return engine.renderPageRegion(pageIndex, crop, targetWidthPx, targetHeightPx)
     }
 

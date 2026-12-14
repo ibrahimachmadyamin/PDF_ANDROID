@@ -291,7 +291,10 @@ class MainActivity : ComponentActivity() {
                                     viewerState = viewerState,
                                     savedSignatures = savedSignatures,
                                     getPageAspectRatio = { viewModel.getPageAspectRatio(it) },
+                                    getCachedPage = { idx, w -> viewModel.getCachedPage(idx, w) },
+                                    getAnyCachedForPage = { idx -> viewModel.getAnyCachedForPage(idx) },
                                     renderPage = { idx, w -> viewModel.renderPage(idx, w) },
+                                    prefetchPage = { idx, w -> viewModel.prefetchPage(idx, w) },
                                     renderPageRegion = { idx, crop, w, h ->
                                         viewModel.renderPageRegion(idx, crop, w, h)
                                     },

@@ -33,6 +33,9 @@ object PdfPageManager {
         }
 
         srcDoc.use { source ->
+            if (source.isEncrypted) {
+                source.isAllSecurityToBeRemoved = true
+            }
             PDDocument().use { dest ->
                 for (spec in pageSpecs) {
                     if (spec.originalIndex !in 0 until source.numberOfPages) continue
